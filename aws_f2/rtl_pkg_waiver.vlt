@@ -1,0 +1,8 @@
+`verilator_config
+// Package constants and bit-extraction helpers in rtl/j_machine_pkg.sv are
+// selectively used across compilation units; waive only those package-level
+// unused notices while keeping strict -Wall enforcement on all module code.
+lint_off -rule UNUSEDPARAM -file "*rtl/j_machine_pkg.sv"
+lint_off -rule UNUSEDSIGNAL -file "*rtl/j_machine_pkg.sv"
+// AWS F2 HDK's upstream unused_ddr_template.inc leaves unused sh_ddr outputs empty.
+lint_off -rule PINCONNECTEMPTY -file "*unused_ddr_template.inc"

@@ -1,15 +1,22 @@
 `include "cl_id_defines.vh"
 
+/* verilator lint_off UNUSEDSIGNAL */
 module cl_j_machine (
   `include "cl_ports.vh"
 );
-  logic rst_main_n_sync;
-  logic platform_reset;
+/* verilator lint_on UNUSEDSIGNAL */
+  (* ASYNC_REG = "TRUE" *) logic rst_main_n_sync1;
+  (* ASYNC_REG = "TRUE" *) logic rst_main_n_sync;
+  logic platform_reset_q;
+  logic flr_active;
+  logic flr_done_sent;
+  logic mesh_reset;
+  logic pcim_quiesce;
   logic run_enable;
   logic soft_reset;
   logic [63:0] host_memory_base;
   logic [8:0] debug_node;
-  logic clear_memory_errors;
+  logic [1:0] clear_memory_errors;
   logic memory_busy;
   logic memory_write_error;
   logic memory_read_error;
@@ -28,13 +35,55 @@ module cl_j_machine (
   logic [j_machine_pkg::J_PRIORITIES-1:0] debug_queue_pending;
   logic [j_machine_pkg::J_PRIORITIES-1:0] debug_queue_full;
 
-  assign rst_main_n_sync = rst_main_n;
-  assign platform_reset = !rst_main_n || sh_cl_flr_assert || soft_reset;
+  // Two-stage synchronizer for asynchronous shell reset, followed by a
+  // registered high-fanout reset pipeline stage.
+  always_ff @(posedge clk_main_a0 or negedge rst_main_n) begin
+    if (!rst_main_n) begin
+      rst_main_n_sync1 <= 1'b0;
+      rst_main_n_sync <= 1'b0;
+    end else begin
+      rst_main_n_sync1 <= 1'b1;
+      rst_main_n_sync <= rst_main_n_sync1;
+    end
+  end
+
+  always_ff @(posedge clk_main_a0) begin
+    platform_reset_q <= !rst_main_n_sync;
+  end
+
+  // Quiesce PCIM on Function Level Reset and assert cl_sh_flr_done only after
+  // all outstanding AXI4 transactions have drained (!memory_busy).
+  always_ff @(posedge clk_main_a0) begin
+    if (platform_reset_q) begin
+      flr_active <= 1'b0;
+      flr_done_sent <= 1'b0;
+      cl_sh_flr_done <= 1'b0;
+    end else begin
+      cl_sh_flr_done <= 1'b0;
+      if (!sh_cl_flr_assert) begin
+        flr_done_sent <= 1'b0;
+      end
+      if (sh_cl_flr_assert && !flr_active && !flr_done_sent) begin
+        flr_active <= 1'b1;
+      end else if (flr_active && !memory_busy) begin
+        cl_sh_flr_done <= 1'b1;
+        flr_active <= 1'b0;
+        flr_done_sent <= 1'b1;
+      end
+    end
+  end
+
+  // Split mesh_reset from PCIM hard reset (platform_reset_q): soft_reset and
+  // FLR reset the mesh and quiesce new PCIM issue while allowing in-flight
+  // AXI4 B/R responses to complete cleanly on the shell bus.
+  assign mesh_reset = platform_reset_q || flr_active || soft_reset;
+  assign pcim_quiesce = flr_active || soft_reset;
 
   assign cl_sh_id0 = `CL_SH_ID0;
   assign cl_sh_id1 = `CL_SH_ID1;
   assign cl_sh_status0 = {
-    26'b0,
+    25'b0,
+    soft_reset,
     host_memory_base[5:0] != 6'b0,
     any_catastrophe,
     memory_read_error,
@@ -53,17 +102,9 @@ module cl_j_machine (
     run_enable
   };
 
-  always_ff @(posedge clk_main_a0) begin
-    if (!rst_main_n) begin
-      cl_sh_flr_done <= 1'b0;
-    end else begin
-      cl_sh_flr_done <= sh_cl_flr_assert;
-    end
-  end
-
   cl_j_machine_ocl #(.NODE_INDEX_WIDTH(9)) ocl (
     .clk(clk_main_a0),
-    .reset(!rst_main_n || sh_cl_flr_assert),
+    .reset(platform_reset_q || flr_active),
     .s_awaddr(ocl_cl_awaddr),
     .s_awvalid(ocl_cl_awvalid),
     .s_awready(cl_ocl_awready),
@@ -107,8 +148,11 @@ module cl_j_machine (
 
   j_machine_f2_core core (
     .clk(clk_main_a0),
-    .reset(platform_reset),
-    .run_enable(run_enable && sh_cl_pwr_state == 2'b00),
+    .reset(platform_reset_q),
+    .mesh_reset,
+    .pcim_quiesce,
+    .run_enable(run_enable && !soft_reset && !flr_active
+                && sh_cl_pwr_state == 2'b00),
     .host_memory_base,
     .debug_node,
     .clear_memory_errors,
@@ -180,6 +224,7 @@ module cl_j_machine (
 
   assign cl_sh_dma_pcis_bid[15:6] = '0;
   assign cl_sh_dma_pcis_rid[15:6] = '0;
+  assign cl_sh_dma_pcis_ruser = '0;
 
   assign tdo = 1'b0;
   assign hbm_apb_paddr_0 = '0;
@@ -207,41 +252,4 @@ module cl_j_machine (
   assign PCIE_RP_PERSTN = 1'b0;
   assign PCIE_RP_TXP = '0;
   assign PCIE_RP_TXN = '0;
-
-  logic unused_shell_inputs;
-  assign unused_shell_inputs = ^{
-    clk_hbm_ref,
-    sh_cl_ctl0,
-    sh_cl_ctl1,
-    sh_cl_ctl2,
-    sh_cl_status_vdip,
-    cfg_max_payload,
-    cfg_max_read_req,
-    ocl_cl_awuser,
-    ocl_cl_aruser,
-    drck,
-    shift,
-    tdi,
-    update,
-    sel,
-    tms,
-    tck,
-    runtest,
-    reset,
-    capture,
-    bscanid_en,
-    sh_cl_glcount0,
-    sh_cl_glcount1,
-    hbm_apb_preset_n_0,
-    hbm_apb_preset_n_1,
-    PCIE_EP_PERSTN,
-    PCIE_EP_REF_CLK_P,
-    PCIE_EP_REF_CLK_N,
-    PCIE_EP_RXP,
-    PCIE_EP_RXN,
-    PCIE_RP_REF_CLK_P,
-    PCIE_RP_REF_CLK_N,
-    PCIE_RP_RXP,
-    PCIE_RP_RXN
-  };
 endmodule

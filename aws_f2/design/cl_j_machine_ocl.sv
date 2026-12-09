@@ -26,7 +26,7 @@ module cl_j_machine_ocl #(
   output logic soft_reset,
   output logic [63:0] host_memory_base,
   output logic [NODE_INDEX_WIDTH-1:0] debug_node,
-  output logic clear_memory_errors,
+  output logic [1:0] clear_memory_errors,
 
   input  logic memory_busy,
   input  logic memory_write_error,
@@ -46,8 +46,6 @@ module cl_j_machine_ocl #(
   input  logic [j_machine_pkg::J_PRIORITIES-1:0] debug_queue_pending,
   input  logic [j_machine_pkg::J_PRIORITIES-1:0] debug_queue_full
 );
-  import j_machine_pkg::*;
-
   localparam logic [31:0] REG_ID = 32'h0000_0000;
   localparam logic [31:0] REG_VERSION = 32'h0000_0004;
   localparam logic [31:0] REG_CONTROL = 32'h0000_0008;
@@ -77,9 +75,18 @@ module cl_j_machine_ocl #(
   logic [31:0] write_address;
   logic [31:0] write_data;
   logic [3:0] write_strobes;
-  logic write_address_valid;
+  logic write_permitted;
+  logic base_valid;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [31:0] control_next;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [31:0] read_data;
   logic read_address_valid;
+
+  // Latched upper words for tear-free 64-bit / 36-bit OCL reads.
+  logic [31:0] retired_high_latched;
+  logic [3:0] ip_tag_latched;
+  logic [3:0] r0_tag_latched;
 
   function automatic logic [31:0] apply_strobes(
       input logic [31:0] previous,
@@ -105,15 +112,26 @@ module cl_j_machine_ocl #(
   assign write_data = w_held ? wdata_held : s_wdata;
   assign write_strobes = w_held ? wstrb_held : s_wstrb;
   assign s_arready = !s_rvalid;
+  assign base_valid = (host_memory_base != 64'b0)
+      && (host_memory_base[5:0] == 6'b0);
 
   always_comb begin
+    control_next = apply_strobes({31'b0, run_enable}, write_data, write_strobes);
     unique case (write_address)
-      REG_CONTROL,
+      REG_CONTROL: begin
+        // Reject enabling execution if host_memory_base is zero/misaligned,
+        // if soft_reset is already draining, or if run_enable and soft_reset
+        // are requested simultaneously.
+        write_permitted = !(control_next[0]
+            && (!base_valid || soft_reset || control_next[1]));
+      end
       REG_MEMORY_BASE_LOW,
-      REG_MEMORY_BASE_HIGH,
+      REG_MEMORY_BASE_HIGH: begin
+        write_permitted = !run_enable && !memory_busy;
+      end
       REG_DEBUG_NODE,
-      REG_MEMORY_ERRORS: write_address_valid = 1'b1;
-      default: write_address_valid = 1'b0;
+      REG_MEMORY_ERRORS: write_permitted = 1'b1;
+      default: write_permitted = 1'b0;
     endcase
   end
 
@@ -123,7 +141,7 @@ module cl_j_machine_ocl #(
     unique case (s_araddr)
       REG_ID: read_data = 32'h4a4d_4632; // "JMF2"
       REG_VERSION: read_data = 32'h0001_0000;
-      REG_CONTROL: read_data = {31'b0, run_enable};
+      REG_CONTROL: read_data = {30'b0, soft_reset, run_enable};
       REG_STATUS: begin
         read_data[0] = run_enable;
         read_data[1] = memory_busy;
@@ -131,6 +149,7 @@ module cl_j_machine_ocl #(
         read_data[3] = memory_read_error;
         read_data[4] = any_catastrophe;
         read_data[5] = host_memory_base[5:0] != 6'b0;
+        read_data[6] = soft_reset;
       end
       REG_MEMORY_BASE_LOW: read_data = host_memory_base[31:0];
       REG_MEMORY_BASE_HIGH: read_data = host_memory_base[63:32];
@@ -150,11 +169,11 @@ module cl_j_machine_ocl #(
         read_data[30:29] = debug_queue_full;
       end
       REG_RETIRED_LOW: read_data = debug_retired_instructions[31:0];
-      REG_RETIRED_HIGH: read_data = debug_retired_instructions[63:32];
+      REG_RETIRED_HIGH: read_data = retired_high_latched;
       REG_IP_DATA: read_data = debug_ip[31:0];
-      REG_IP_TAG: read_data[3:0] = debug_ip[35:32];
+      REG_IP_TAG: read_data[3:0] = ip_tag_latched;
       REG_R0_DATA: read_data = debug_r0[31:0];
-      REG_R0_TAG: read_data[3:0] = debug_r0[35:32];
+      REG_R0_TAG: read_data[3:0] = r0_tag_latched;
       REG_MEMORY_ERRORS: begin
         read_data[0] = memory_write_error;
         read_data[1] = memory_read_error;
@@ -167,8 +186,7 @@ module cl_j_machine_ocl #(
   end
 
   always_ff @(posedge clk) begin
-    soft_reset <= 1'b0;
-    clear_memory_errors <= 1'b0;
+    clear_memory_errors <= 2'b00;
 
     if (reset) begin
       aw_held <= 1'b0;
@@ -182,11 +200,21 @@ module cl_j_machine_ocl #(
       s_rdata <= 32'b0;
       s_rresp <= 2'b00;
       run_enable <= 1'b0;
+      soft_reset <= 1'b0;
       host_memory_base <= 64'b0;
       debug_node <= '0;
+      retired_high_latched <= 32'b0;
+      ip_tag_latched <= 4'b0;
+      r0_tag_latched <= 4'b0;
     end else begin
       if (s_bvalid && s_bready) s_bvalid <= 1'b0;
       if (s_rvalid && s_rready) s_rvalid <= 1'b0;
+
+      // Hold soft_reset active until PCIM finishes draining in-flight
+      // transactions (!memory_busy).
+      if (soft_reset && !memory_busy) begin
+        soft_reset <= 1'b0;
+      end
 
       if (aw_take) begin
         aw_held <= 1'b1;
@@ -202,15 +230,16 @@ module cl_j_machine_ocl #(
         aw_held <= 1'b0;
         w_held <= 1'b0;
         s_bvalid <= 1'b1;
-        s_bresp <= write_address_valid ? 2'b00 : 2'b10;
-        if (write_address_valid) begin
+        s_bresp <= write_permitted ? 2'b00 : 2'b10;
+        if (write_permitted) begin
           unique case (write_address)
             REG_CONTROL: begin
-              logic [31:0] control_value;
-              control_value = apply_strobes(
-                  {31'b0, run_enable}, write_data, write_strobes);
-              run_enable <= control_value[0];
-              soft_reset <= control_value[1];
+              if (control_next[1]) begin
+                run_enable <= 1'b0;
+                soft_reset <= 1'b1;
+              end else begin
+                run_enable <= control_next[0];
+              end
             end
             REG_MEMORY_BASE_LOW: begin
               host_memory_base[31:0] <= apply_strobes(
@@ -221,16 +250,20 @@ module cl_j_machine_ocl #(
                   host_memory_base[63:32], write_data, write_strobes);
             end
             REG_DEBUG_NODE: begin
+              /* verilator lint_off UNUSEDSIGNAL */
               logic [31:0] node_value;
+              /* verilator lint_on UNUSEDSIGNAL */
               node_value = apply_strobes(
                   {{(32-NODE_INDEX_WIDTH){1'b0}}, debug_node},
                   write_data, write_strobes);
               debug_node <= node_value[NODE_INDEX_WIDTH-1:0];
             end
             REG_MEMORY_ERRORS: begin
+              /* verilator lint_off UNUSEDSIGNAL */
               logic [31:0] error_value;
+              /* verilator lint_on UNUSEDSIGNAL */
               error_value = apply_strobes(32'b0, write_data, write_strobes);
-              clear_memory_errors <= |error_value[1:0];
+              clear_memory_errors <= error_value[1:0];
             end
             default: begin end
           endcase
@@ -241,10 +274,18 @@ module cl_j_machine_ocl #(
         s_rvalid <= 1'b1;
         s_rdata <= read_data;
         s_rresp <= read_address_valid ? 2'b00 : 2'b10;
+        if (s_araddr == REG_RETIRED_LOW) begin
+          retired_high_latched <= debug_retired_instructions[63:32];
+        end else if (s_araddr == REG_IP_DATA) begin
+          ip_tag_latched <= debug_ip[35:32];
+        end else if (s_araddr == REG_R0_DATA) begin
+          r0_tag_latched <= debug_r0[35:32];
+        end
       end
     end
   end
 
+`ifndef SYNTHESIS
   property stable_read_response;
     @(posedge clk) disable iff (reset)
       s_rvalid && !s_rready |=> s_rvalid && $stable({s_rdata, s_rresp});
@@ -256,4 +297,5 @@ module cl_j_machine_ocl #(
       s_bvalid && !s_bready |=> s_bvalid && $stable(s_bresp);
   endproperty
   assert property (stable_write_response);
+`endif
 endmodule

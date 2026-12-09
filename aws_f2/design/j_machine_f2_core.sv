@@ -3,14 +3,17 @@ module j_machine_f2_core #(
   parameter int Y_SIZE = 8,
   parameter int Z_SIZE = 8,
   parameter int NODES = X_SIZE * Y_SIZE * Z_SIZE,
-  parameter int NODE_INDEX_WIDTH = NODES <= 1 ? 1 : $clog2(NODES)
+  parameter int NODE_INDEX_WIDTH = NODES <= 1 ? 1 : $clog2(NODES),
+  parameter int MAX_OUTSTANDING = 8
 ) (
   input  logic clk,
   input  logic reset,
+  input  logic mesh_reset,
+  input  logic pcim_quiesce,
   input  logic run_enable,
   input  logic [63:0] host_memory_base,
   input  logic [NODE_INDEX_WIDTH-1:0] debug_node,
-  input  logic clear_memory_errors,
+  input  logic [1:0] clear_memory_errors,
 
   output logic memory_busy,
   output logic memory_write_error,
@@ -75,6 +78,9 @@ module j_machine_f2_core #(
 );
   import j_machine_pkg::*;
 
+  logic mesh_reset_eff;
+  assign mesh_reset_eff = reset || mesh_reset;
+
   logic [NODES-1:0] memory_request_valid;
   logic [NODES-1:0] memory_request_ready;
   logic [NODES-1:0] memory_request_write;
@@ -100,6 +106,10 @@ module j_machine_f2_core #(
   logic [NODES-1:0][63:0] node_retired_instructions;
   logic [NODES-1:0][MDP_WORD_WIDTH-1:0] node_debug_ip;
   logic [NODES-1:0][MDP_WORD_WIDTH-1:0] node_debug_r0;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [NODES-1:0] node_debug_fetch;
+  logic [NODES-1:0][7:0][MDP_WORD_WIDTH-1:0] node_debug_registers;
+  /* verilator lint_on UNUSEDSIGNAL */
   logic [NODES-1:0][J_PRIORITIES-1:0] node_queue_pending;
   logic [NODES-1:0][J_PRIORITIES-1:0] node_queue_full;
 
@@ -109,7 +119,7 @@ module j_machine_f2_core #(
     .Z_SIZE(Z_SIZE)
   ) mesh (
     .clk,
-    .reset,
+    .reset(mesh_reset_eff),
     .run_enable,
     .external_interrupt('0),
     .memory_request_valid,
@@ -136,16 +146,20 @@ module j_machine_f2_core #(
     .node_retired_instructions,
     .node_debug_ip,
     .node_debug_r0,
+    .node_debug_fetch,
+    .node_debug_registers,
     .node_queue_pending,
     .node_queue_full
   );
 
   j_machine_f2_pcim_memory #(
     .NODES(NODES),
-    .NODE_INDEX_WIDTH(NODE_INDEX_WIDTH)
+    .NODE_INDEX_WIDTH(NODE_INDEX_WIDTH),
+    .MAX_OUTSTANDING(MAX_OUTSTANDING)
   ) memory (
     .clk,
     .reset,
+    .quiesce(pcim_quiesce),
     .host_memory_base,
     .cpu_request_valid(memory_request_valid),
     .cpu_request_ready(memory_request_ready),
@@ -208,20 +222,39 @@ module j_machine_f2_core #(
     .pcim_rready
   );
 
-  always_comb begin
-    any_catastrophe = |node_catastrophe;
-    debug_node_number = node_number[debug_node];
-    debug_background = node_background[debug_node];
-    debug_priority = node_priority[debug_node];
-    debug_interrupt_mask = node_interrupt_mask[debug_node];
-    debug_fault_mode = node_fault_mode[debug_node];
-    debug_unchecked_mode = node_unchecked_mode[debug_node];
-    debug_last_fault = node_last_fault[debug_node];
-    debug_catastrophe = node_catastrophe[debug_node];
-    debug_retired_instructions = node_retired_instructions[debug_node];
-    debug_ip = node_debug_ip[debug_node];
-    debug_r0 = node_debug_r0[debug_node];
-    debug_queue_pending = node_queue_pending[debug_node];
-    debug_queue_full = node_queue_full[debug_node];
+  // Register the NODES:1 debug mux stage to break the chip-wide combinational
+  // path from all nodes into the OCL AXI-Lite read mux.
+  always_ff @(posedge clk) begin
+    if (mesh_reset_eff) begin
+      any_catastrophe <= 1'b0;
+      debug_node_number <= '0;
+      debug_background <= 1'b1;
+      debug_priority <= 1'b0;
+      debug_interrupt_mask <= 1'b1;
+      debug_fault_mode <= 1'b0;
+      debug_unchecked_mode <= 1'b1;
+      debug_last_fault <= '0;
+      debug_catastrophe <= 1'b0;
+      debug_retired_instructions <= '0;
+      debug_ip <= '0;
+      debug_r0 <= '0;
+      debug_queue_pending <= '0;
+      debug_queue_full <= '0;
+    end else begin
+      any_catastrophe <= |node_catastrophe;
+      debug_node_number <= node_number[debug_node];
+      debug_background <= node_background[debug_node];
+      debug_priority <= node_priority[debug_node];
+      debug_interrupt_mask <= node_interrupt_mask[debug_node];
+      debug_fault_mode <= node_fault_mode[debug_node];
+      debug_unchecked_mode <= node_unchecked_mode[debug_node];
+      debug_last_fault <= node_last_fault[debug_node];
+      debug_catastrophe <= node_catastrophe[debug_node];
+      debug_retired_instructions <= node_retired_instructions[debug_node];
+      debug_ip <= node_debug_ip[debug_node];
+      debug_r0 <= node_debug_r0[debug_node];
+      debug_queue_pending <= node_queue_pending[debug_node];
+      debug_queue_full <= node_queue_full[debug_node];
+    end
   end
 endmodule

@@ -1,17 +1,18 @@
 # Populate the HDK post-encryption source directory. The common AWS build flow
-# sets src_post_enc_dir, HDK_SHELL_DESIGN_DIR, CL_DIR, and ENCRYPT.
-if {[llength [glob -nocomplain -dir $src_post_enc_dir *]] != 0} {
-  eval file delete -force [glob $src_post_enc_dir/*]
+# sets src_post_enc_dir, HDK_SHELL_DESIGN_DIR, HDK_SHELL_DIR, CL_DIR, and ENCRYPT.
+set existing_files [glob -nocomplain -directory $src_post_enc_dir -- *]
+if {[llength $existing_files] != 0} {
+  file delete -force -- {*}$existing_files
 }
 
-set interfaces_dir $HDK_SHELL_DESIGN_DIR/interfaces
+set interfaces_dir [file join $HDK_SHELL_DESIGN_DIR interfaces]
 foreach template {
   unused_ddr_template.inc
   unused_cl_sda_template.inc
   unused_apppf_irq_template.inc
   unused_dma_pcis_template.inc
 } {
-  file copy -force $interfaces_dir/$template $src_post_enc_dir
+  file copy -force -- [file join $interfaces_dir $template] $src_post_enc_dir
 }
 
 foreach source {
@@ -21,7 +22,7 @@ foreach source {
   j_machine_f2_core.sv
   j_machine_f2_pcim_memory.sv
 } {
-  file copy -force $CL_DIR/design/$source $src_post_enc_dir
+  file copy -force -- [file join $CL_DIR design $source] $src_post_enc_dir
 }
 
 foreach source {
@@ -34,12 +35,17 @@ foreach source {
   j_node.sv
   j_machine_mesh.sv
 } {
-  file copy -force $CL_DIR/design/rtl/$source $src_post_enc_dir
+  file copy -force -- [file join $CL_DIR design rtl $source] $src_post_enc_dir
 }
 
-exec chmod +w {*}[glob ${src_post_enc_dir}/*]
+set copied_files [glob -nocomplain -directory $src_post_enc_dir -- *]
+if {[llength $copied_files] != 0} {
+  exec chmod +w -- {*}$copied_files
+}
 if {$ENCRYPT} {
-  encrypt -k ${HDK_SHELL_DIR}/build/scripts/vivado_keyfile.txt \
-      -lang verilog -quiet \
-      [glob -nocomplain -- ${src_post_enc_dir}/*.{v,sv,vh,inc}]
+  set enc_files [glob -nocomplain -directory $src_post_enc_dir -- *.v *.sv *.vh *.inc]
+  if {[llength $enc_files] != 0} {
+    encrypt -k [file join $HDK_SHELL_DIR build scripts vivado_keyfile.txt] \
+        -lang verilog -quiet {*}$enc_files
+  }
 }

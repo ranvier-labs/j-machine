@@ -1,4 +1,5 @@
 load("//aws_f2:hdk_bundle.bzl", "hdk_cl_bundle")
+load("//aws_f2:verilator_lint.bzl", "verilator_lint_test")
 load("@rules_cc//cc:defs.bzl", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
@@ -28,15 +29,34 @@ verilog_library(
 )
 
 verilog_library(
+    name = "ocl_rtl",
+    srcs = ["design/cl_j_machine_ocl.sv"],
+    deps = ["//rtl:j_machine_pkg"],
+    top_module = "cl_j_machine_ocl",
+)
+
+verilog_library(
     name = "platform_rtl",
     srcs = [
-        "design/cl_j_machine_ocl.sv",
         "design/j_machine_f2_core.sv",
     ],
     deps = [
+        ":ocl_rtl",
         ":pcim_memory_rtl",
         "//rtl:j_machine_rtl",
     ],
+)
+
+verilog_library(
+    name = "cl_j_machine_rtl",
+    srcs = [
+        "design/cl_j_machine.sv",
+        "tests/sh_ddr_lint_stub.sv",
+    ],
+    hdrs = ["design/cl_id_defines.vh"],
+    data = ["@aws_fpga_f2//:shell_interfaces"],
+    deps = [":platform_rtl"],
+    top_module = "cl_j_machine",
 )
 
 filegroup(
@@ -48,6 +68,40 @@ filegroup(
 )
 
 exports_files(["platform.f"])
+
+verilator_lint_test(
+    name = "cl_j_machine_lint_test",
+    module = ":cl_j_machine_rtl",
+    top_module = "cl_j_machine",
+    vopts = [
+        "--assert",
+        "-Wall",
+    ],
+    waivers = ["rtl_pkg_waiver.vlt"],
+)
+
+verilator_cc_library(
+    name = "ocl_verilated",
+    module = ":ocl_rtl",
+    module_top = "cl_j_machine_ocl",
+    vopts = [
+        "--assert",
+        "-Wall",
+        "-Wno-UNUSEDPARAM",
+        "-Wno-UNUSEDSIGNAL",
+    ],
+)
+
+cc_test(
+    name = "cl_j_machine_ocl_test",
+    srcs = ["tests/cl_j_machine_ocl_test.cpp"],
+    copts = ["-std=c++20"],
+    size = "small",
+    deps = [
+        ":ocl_verilated",
+        "//sim:verilator_time",
+    ],
+)
 
 verilog_library(
     name = "pcim_memory_test_rtl",
@@ -62,8 +116,8 @@ verilator_cc_library(
     vopts = [
         "--assert",
         "-Wall",
-        "-Wno-fatal",
-        "-Wno-PINCONNECTEMPTY",
+        "-Wno-UNUSEDPARAM",
+        "-Wno-UNUSEDSIGNAL",
     ],
 )
 
@@ -72,7 +126,40 @@ cc_test(
     srcs = ["tests/j_machine_f2_pcim_memory_test.cpp"],
     copts = ["-std=c++20"],
     size = "small",
-    deps = [":pcim_memory_verilated"],
+    deps = [
+        ":pcim_memory_verilated",
+        "//sim:verilator_time",
+    ],
+)
+
+verilog_library(
+    name = "j_machine_f2_core_test_rtl",
+    srcs = ["tests/j_machine_f2_core_test_top.sv"],
+    deps = [":platform_rtl"],
+    top_module = "j_machine_f2_core_test_top",
+)
+
+verilator_cc_library(
+    name = "j_machine_f2_core_test_verilated",
+    module = ":j_machine_f2_core_test_rtl",
+    module_top = "j_machine_f2_core_test_top",
+    vopts = [
+        "--assert",
+        "-Wall",
+        "-Wno-UNUSEDPARAM",
+        "-Wno-UNUSEDSIGNAL",
+    ],
+)
+
+cc_test(
+    name = "j_machine_f2_core_test",
+    srcs = ["tests/j_machine_f2_core_test.cpp"],
+    copts = ["-std=c++20"],
+    size = "medium",
+    deps = [
+        ":j_machine_f2_core_test_verilated",
+        "//sim:verilator_time",
+    ],
 )
 
 verilog_library(
@@ -88,7 +175,8 @@ verilator_cc_library(
     vopts = [
         "--assert",
         "-Wall",
-        "-Wno-fatal",
+        "-Wno-UNUSEDPARAM",
+        "-Wno-UNUSEDSIGNAL",
     ],
 )
 
@@ -97,7 +185,10 @@ cc_test(
     srcs = ["tests/mdp_qrb_backpressure_test.cpp"],
     copts = ["-std=c++20"],
     size = "small",
-    deps = [":mdp_qrb_backpressure_verilated"],
+    deps = [
+        ":mdp_qrb_backpressure_verilated",
+        "//sim:verilator_time",
+    ],
 )
 
 hdk_cl_bundle(
@@ -138,6 +229,9 @@ test_suite(
     name = "tests",
     tests = [
         ":cl_bundle_layout_test",
+        ":cl_j_machine_lint_test",
+        ":cl_j_machine_ocl_test",
+        ":j_machine_f2_core_test",
         ":mdp_qrb_backpressure_test",
         ":pcim_memory_test",
     ],

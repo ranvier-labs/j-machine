@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A concise implementation and portability note for the clean-room J-Machine / MDP system.">
-  <title>J-Machine / MDP — implementation note</title>
+  <meta name="description" content="Implementation and portability summary for the clean-room J-Machine and MDP Version 11 system.">
+  <title>J-Machine / MDP Version 11 — implementation note</title>
   <style>
     :root {
       color-scheme: light;
@@ -226,19 +226,19 @@
 <body>
   <main>
     <header>
-      <p class="eyebrow">Implementation note · 28 August 2026</p>
-      <h1>J-Machine / MDP</h1>
-      <p class="lede">A clean-room, synthesizable SystemVerilog reconstruction of the Message-Driven Processor, its queues, and its three-dimensional network—paired with an independent oracle, a compiler, and an FPGA platform target.</p>
-      <p class="meta">Architectural contract: MDP Architecture Version 11 · 36-bit tagged words · 17-bit instructions · X–Y–Z mesh routing</p>
+      <p class="eyebrow">Implementation note</p>
+      <h1>J-Machine / MDP Version 11</h1>
+      <p class="lede">A clean-room, synthesizable SystemVerilog implementation of the Message-Driven Processor, its priority queues, and its 3-D mesh—paired with an oracle, a multithreaded fast simulator, a Lean 4 compiler, a browser workbench, and an AWS F2 platform target.</p>
+      <p class="meta">Architectural contract: MDP Version 11, 36-bit tagged words, 17-bit instructions, X–Y–Z mesh routing</p>
     </header>
 
     <section aria-labelledby="standalone">
       <h2 id="standalone">How standalone is it?</h2>
       <div class="verdict">
         <strong>Standalone as an implementation; platform-bound as a finished machine.</strong>
-        <p>The processor, queues, network endpoint, routers, mesh, golden model, compiler, simulation adapters, tests, and AWS F2 wrapper all live in this directory. The reusable RTL does not reach into a sibling repository. A running system still needs a memory binding, a loader, and either a simulator or an FPGA shell.</p>
+        <p>The processor, queues, network endpoints, routers, mesh, per-core FPU wrapper, <code>mdp-golden</code>, <code>mdp-fast</code>, <code>jmc</code>, Verilator harnesses, browser workbench, and AWS F2 wrapper all live in this repository. Reusable RTL has no sibling-repository dependencies. Running a full system still requires a memory binding, an image loader, and either a simulator or an FPGA shell.</p>
       </div>
-      <p>The clean boundary is <code>j_machine_mesh</code>. It exposes one processor word port and one four-word queue-row port per node. That keeps architectural state and message semantics inside the design while memory technology stays outside it. The same mesh can therefore sit behind dense simulation arrays, sparse DPI memory, or the F2 PCIM adapter without changing the processor.</p>
+      <p><code>j_machine_mesh</code> defines the hardware boundary. Each node exposes one processor word port and one four-word queue-row write port, keeping architectural state and message semantics inside the mesh while memory technology stays outside. You can attach dense simulation arrays, sparse DPI memory, or the AWS F2 PCIM adapter without modifying the processor.</p>
 
       <table aria-label="Standalone status by layer">
         <thead>
@@ -252,47 +252,57 @@
           <tr>
             <td>Core RTL</td>
             <td><span class="status yes">Yes</span></td>
-            <td>Eight ordered SystemVerilog sources in <code>j_machine.f</code>, plus the concrete 512-node wrapper; no vendor primitive in the base mesh.</td>
+            <td>Eight ordered SystemVerilog sources in <code>j_machine.f</code> plus the concrete 512-node wrapper; no vendor primitives in the base mesh.</td>
           </tr>
           <tr>
-            <td>Golden model</td>
+            <td>Golden oracle</td>
             <td><span class="status yes">Yes</span></td>
-            <td>Standard C++14 and a text image; no third-party runtime library.</td>
+            <td><code>mdp-golden</code> uses standard C++20 and plain text images with zero third-party runtime dependencies.</td>
           </tr>
           <tr>
-            <td>Local execution</td>
+            <td>Fast simulator</td>
             <td><span class="status yes">Yes</span></td>
-            <td>Requires Bazel and a host C++ toolchain; Bazel resolves the pinned Lean, Verilator, HardFloat, and SoftFloat inputs.</td>
+            <td><code>fastsim/</code> builds <code>mdp-fast</code> in C++20 with an active-node worklist, copy-on-write decoded instruction page cache, computed-goto dispatch, and quantum-batched multithreading.</td>
+          </tr>
+          <tr>
+            <td>Local build</td>
+            <td><span class="status yes">Yes</span></td>
+            <td>Requires Bazel 9 and a host C++20 toolchain; Bazel resolves pinned Lean, Verilator, HardFloat, SoftFloat, and AWS F2 HDK inputs.</td>
           </tr>
           <tr>
             <td>C compiler</td>
             <td><span class="status yes">Yes</span></td>
-            <td>Self-contained Lean 4 package with no Lake package dependencies; requires the pinned Lean toolchain.</td>
+            <td><code>jmc</code> is a self-contained Lean 4 package with no external Lake dependencies; requires the pinned Lean toolchain.</td>
           </tr>
           <tr>
             <td>Floating point</td>
             <td><span class="status part">Modular</span></td>
-            <td>Target-neutral adapter is present; Bazel fetches pinned HardFloat and SoftFloat archives. It is not in the base mesh or F2 memory path.</td>
+            <td>Provides a three-stage HardFloat backend (<code>j_fpu_hardfloat.sv</code>), tagged-word MMIO adapter (<code>j_fpu_mmio.sv</code>), and per-core <code>j_node_fpu.sv</code> wrapper; remains optional outside the base mesh and AWS F2 memory path.</td>
+          </tr>
+          <tr>
+            <td>Browser workbench</td>
+            <td><span class="status yes">Yes</span></td>
+            <td>Static site in <code>web/</code> bundling Monaco, a Message-Driven C LSP server, WebAssembly builds of <code>jmc</code> and the 2/4/16/512-node Verilator simulators, causal network trace scrubbing, and framebuffer inspection.</td>
           </tr>
           <tr>
             <td>AWS F2 package</td>
             <td><span class="status part">Prepared</span></td>
-            <td>The shell wrapper and bundle are present. A bitstream still needs the AWS HDK, supported x86 host, licensed Vivado, and shell artifacts.</td>
+            <td>Includes the Small Shell wrapper, OCL/PCIM adapters, CL bundle, and Verilator lint and verification suites. Generating a routed DCP still requires the AWS HDK, a supported x86 host, licensed Vivado, and shell checkpoints.</td>
           </tr>
           <tr>
             <td>Physical J-link</td>
             <td><span class="status no">Open</span></td>
-            <td>The internal link is an 18-bit flit. The historical 9-bit serializer, clock crossing, and pad turnaround are not implemented.</td>
+            <td>Internal links carry 18-bit flits. The historical 9-bit serializer, clock crossing, and pad turnaround remain board-level platform work.</td>
           </tr>
           <tr>
             <td>Repository packaging</td>
-            <td><span class="status no">Not yet</span></td>
-            <td>This directory is currently an untracked subtree of the parent <code>silicon_intelligence</code> worktree, not an independently versioned checkout.</td>
+            <td><span class="status yes">Yes</span></td>
+            <td>Standalone Git repository with Bazel build/test entry points and GitHub Actions CI in <code>.github/workflows/ci.yml</code>.</td>
           </tr>
           <tr>
             <td>Distribution</td>
-            <td><span class="status no">Open</span></td>
-            <td>No repository-level license file is present, so technical portability is clearer than redistribution terms.</td>
+            <td><span class="status yes">Yes</span></td>
+            <td>Licensed under the Apache License 2.0 (see repository <code>LICENSE</code> and historical thesis attributions in <code>README.md</code>).</td>
           </tr>
         </tbody>
       </table>
@@ -300,88 +310,96 @@
 
     <section aria-labelledby="architecture">
       <h2 id="architecture">Implementation</h2>
-      <p>The implementation follows the published Version 11 encodings rather than translating them into a smaller convenience ISA. <code>j_machine_pkg.sv</code> is the contract: sixteen word tags, the published opcode and fault maps, 20-bit physical addresses, 17-bit packed instructions, and the two-priority network types.</p>
+      <p>The hardware implements the published MDP Version 11 encodings directly instead of translating to a smaller convenience ISA. <code>j_machine_pkg.sv</code> defines the contract: 16 word tags, the published opcode and fault maps, 20-bit physical addresses, 17-bit packed instructions, and two-priority network types.</p>
 
       <div class="flow" role="img" aria-label="Processor to queue and network data flow inside one J-Machine node">
         <div>Memory<br><small>36-bit words</small></div>
         <span aria-hidden="true">↔</span>
-        <div><strong>MDP core</strong><br><small>execute · contexts · faults</small></div>
+        <div><strong>MDP core</strong><br><small>execute, contexts, faults</small></div>
         <span aria-hidden="true">↔</span>
-        <div>Message path<br><small>queues · send · receive</small></div>
+        <div>Message path<br><small>queues, send, receive</small></div>
       </div>
-      <p class="caption">One node. A router beside each node connects the message path to six spatial neighbors and the local port.</p>
+      <p class="caption">One J-Machine node. A router beside each node connects the message path to six spatial neighbors and the local port.</p>
 
       <div class="layers">
         <div class="layer">
           <h3>Processor</h3>
-          <p><code>j_mdp_core.sv</code> fetches two packed instructions per word and implements tagged operations, three execution contexts, priority preemption, fault vectors, base/limit addressing, translation, and message-send instructions.</p>
+          <p><code>j_mdp_core.sv</code> fetches two packed instructions per word and implements tagged operations, three execution contexts, priority preemption, fault vectors, base/limit addressing, associative translation, and message sends.</p>
         </div>
         <div class="layer">
           <h3>Message unit</h3>
-          <p><code>mdp_message_unit.sv</code> owns both priority queues, queue head/base/limit state, four-word receive buffering, circular allocation, queue-full signaling, dispatch, and suspend handoff.</p>
+          <p><code>mdp_message_unit.sv</code> manages both priority queues, queue head/base/limit state, four-word receive buffering, circular allocation, queue-full signaling, dispatch, and <code>SUSPEND</code> handoff.</p>
         </div>
         <div class="layer">
           <h3>Network endpoint</h3>
-          <p>The input side reassembles two 18-bit flits into a tagged word. The output side assembles messages in an eight-word FIFO, emits route headers, and preserves tail and priority semantics under backpressure.</p>
+          <p>The input path reassembles two 18-bit flits into a tagged word. The output path buffers messages in an eight-word FIFO, emits route headers, and preserves tail and priority rules under backpressure.</p>
         </div>
         <div class="layer">
           <h3>Router and mesh</h3>
-          <p>Each seven-port router uses deterministic X–Y–Z routing, message-level locks, and two priority networks. <code>j_machine_mesh.sv</code> repeats node/router pairs over a parameterized 3-D grid.</p>
+          <p>Each seven-port router performs deterministic X–Y–Z routing, wormhole message locks, and two-priority arbitration. <code>j_machine_mesh.sv</code> tiles node/router pairs across a parameterized 3-D grid.</p>
         </div>
         <div class="layer">
-          <h3>Software path</h3>
-          <p><code>jmc</code> parses a documented C11 subset and emits target-neutral tagged-word images. It includes the runtime conventions for remote calls, futures, suspension, code distribution, and reclamation.</p>
+          <h3>Per-core floating point</h3>
+          <p><code>rtl/fpu/j_node_fpu.sv</code> pairs <code>j_node</code> with a private HardFloat MMIO FPU directly on its memory port. The three-stage <code>j_fpu_hardfloat.sv</code> folds add/sub/mul/FMA onto <code>mulAddRecFN</code>, shares two <code>recFNToFN</code> unrecoders, and supports optional <code>ENABLE_F64</code>.</p>
         </div>
         <div class="layer">
-          <h3>Independent check</h3>
-          <p>The C++ golden model decodes the same image format independently of the RTL. Tests compare architectural results across separate event- and cycle-based executions.</p>
+          <h3>Lean 4 compiler</h3>
+          <p><code>jmc</code> compiles a documented C11 subset with Message-Driven C remote calls into target-neutral tagged-word images, including runtime conventions for futures, suspension, code distribution, and pool reclamation.</p>
+        </div>
+        <div class="layer">
+          <h3>Independent simulators</h3>
+          <p><code>mdp-golden</code> decodes images independently of the RTL as the architectural oracle. <code>mdp-fast</code> in <code>fastsim/</code> accelerates multi-node and 512-node runs with an active-node worklist, copy-on-write decoded pages, computed-goto dispatch, and multithreaded epochs.</p>
+        </div>
+        <div class="layer">
+          <h3>Browser workbench</h3>
+          <p><code>web/</code> bundles <code>jmc</code> and the sparse Verilator simulators as WebAssembly alongside a tiled IDE, Message-Driven C LSP server, source/network debugger, and framebuffer display.</p>
         </div>
       </div>
     </section>
 
     <section aria-labelledby="evidence">
-      <h2 id="evidence">Evidence in this checkout</h2>
-      <p>The project’s confidence comes from several different checks, not from a single self-test:</p>
+      <h2 id="evidence">Verification evidence</h2>
+      <p>Multiple independent verification suites cross-check the architecture, compiler, simulators, FPU, FPGA adapters, and browser workbench:</p>
       <ul>
-        <li>A standalone golden suite covers encodings, arithmetic, tags, comparisons, and fault selection.</li>
-        <li>The RTL regression differentially checks 6,656 opcode/tag cases plus directed memory, control, translation, interrupt, queue, DRAM-error, and message paths.</li>
-        <li>Compiler examples are rebuilt into images and executed by both the golden model and Verilated RTL.</li>
-        <li>A sparse hierarchical target runs the concrete 8 × 8 × 8, 512-node mesh without allocating dense memory for every node.</li>
-        <li>The F2 adapter has focused PCIM, queue-backpressure, and bundle-layout tests; the OCL control wrapper is packaged, but none of this is equivalent to routed-hardware signoff.</li>
+        <li><strong>Oracle and fast simulator</strong>: <code>//:golden_test</code> checks standalone instruction encodings, arithmetic, tags, comparisons, and fault selection. <code>//fastsim:fastsim_test</code> verifies sleep/wakeup, copy-on-write isolation, self-modifying-code invalidation, differential equivalence against <code>golden::Machine</code>, and 512-node workloads.</li>
+        <li><strong>RTL conformance and router isolation</strong>: <code>//sim:rtl_conformance_test</code> differentially checks 6,656 opcode/tag cases plus directed memory, control, translation, interrupt, queue, DRAM-error, and message paths. <code>//sim:j_mesh_router_test</code> verifies virtual-channel independence, round-robin fairness, 1-flit/cycle throughput, X–Y–Z routing, and header stripping.</li>
+        <li><strong>Compiler and generated workloads</strong>: <code>//compiler:jmc_test</code>, <code>//compiler:c_differential_test</code> (directed plus 30 randomized single- and two-node programs checked against native C++ oracles), and <code>//compiler:generated_tests</code> verify fresh images across both <code>mdp-golden</code> and Verilator RTL. <code>//:long_tests</code> adds the concrete 8 × 8 × 8, 512-node workloads.</li>
+        <li><strong>Floating point</strong>: <code>//rtl/fpu:j_fpu_hardfloat_test</code> checks all six rounding modes, corner cases, and randomized SoftFloat differentials; <code>//rtl/fpu:j_fpu_mmio_hardfloat_test</code> checks MMIO launch isolation and sticky <code>STATUS[11]</code> errors; <code>//rtl/fpu:j_node_fpu_test</code> verifies per-core <code>j_node_fpu</code> integration.</li>
+        <li><strong>AWS F2 and web workbench</strong>: <code>//aws_f2:tests</code> verifies OCL control, 4 GiB PCIM memory, end-to-end <code>j_machine_f2_core</code> execution, QRB backpressure, Small Shell Verilator lint, and CL bundle layout. <code>//web:unit_tests</code> verifies the browser filesystem, image parser, LSP, shell layout, and documentation links.</li>
       </ul>
-      <p>The 28 August 2026 Bazel cutover audit passed all 99 compiler-generated image regressions in the golden and RTL models, including SEND backpressure recovery and the four-node historical workload. The repository-wide suite also covers the compiler, the full golden/RTL differential, floating point, and F2 adapter checks. All three explicit 512-node workloads passed. Base and concrete 512-node Verilator lint complete with known non-fatal unused-signal, unused-parameter, and constant unsigned-comparison warnings.</p>
+      <p>GitHub Actions CI (<code>.github/workflows/ci.yml</code>) runs <code>bazel test //:tests</code>, Verilator RTL lint, AWS F2 CL bundle packaging, and the pure-JS web unit tests on every push and pull request.</p>
     </section>
 
     <section aria-labelledby="run">
       <h2 id="run">Build surfaces</h2>
-      <p>The build has one entry point: Bazel. The smallest runnable slice is the oracle; the ordinary suite adds the pinned Lean compiler, Verilator, floating-point dependencies, and F2 adapter checks.</p>
-      <pre><code># Independent C++ model
-bazel test //:golden_test
+      <p>Bazel is the single build entry point. Start with the standalone C++20 simulators, then run the full fast suite or explicit 512-node workloads:</p>
+      <pre><code># Standalone C++20 oracle and multithreaded fast simulator
+bazel test //:golden_test //fastsim:fastsim_test
 
-# Compiler, generated programs, golden model, RTL, FPU, and F2 adapters
+# Full fast suite (golden, fastsim, compiler, RTL, router, FPU, AWS F2, web)
 bazel test //:tests
 bazel build --config=rtl-lint //sim:j_machine_verilator_rtl
 
-# Explicit 512-node workloads and AWS packaging
+# Explicit 512-node workloads and AWS F2 CL bundle
 bazel test //:long_tests
 bazel build //aws_f2:cl_bundle</code></pre>
-      <p>The source itself is compact—about 1 MB across RTL, compiler, simulators, documentation, and platform files in this audit—but generated build products can be several gigabytes. A clean checkout is therefore much more portable than the current built working directory suggests.</p>
+      <p>The tracked source tree stays compact across RTL, compiler, simulators, web workbench, documentation, and AWS F2 files, while generated Bazel and Verilator build outputs can occupy several gigabytes.</p>
     </section>
 
     <section aria-labelledby="unfinished">
       <h2 id="unfinished">What remains outside the claim</h2>
       <ul>
-        <li>No cycle-exact comparison against a recovered original MDP simulator has been made.</li>
-        <li>Stateful opcode/addressing/fault-precedence coverage is directed but not exhaustive.</li>
-        <li>External DRAM refresh and ECC registers beyond the visible memory/error interface are not reconstructed.</li>
-        <li>The 9-bit physical channel, board timing, F2 routed DCP, host allocator/loader, and on-hardware bring-up remain platform work.</li>
-        <li>The C front end is intentionally bounded; it is not a complete ISO C implementation.</li>
+        <li>No cycle-exact comparison against a recovered original MDP simulator trace has been performed.</li>
+        <li>Stateful opcode, addressing-mode, and fault-precedence coverage is directed rather than exhaustive.</li>
+        <li>External DRAM refresh and ECC registers beyond the visible memory and error interfaces are not modeled.</li>
+        <li>The 9-bit physical channel, board timing, routed AWS F2 Vivado DCP, host allocator/loader, and on-hardware bring-up remain platform work.</li>
+        <li>The C front end in <code>jmc</code> is intentionally bounded rather than a full ISO C implementation.</li>
       </ul>
-      <p>This makes the project a substantial, locally executable reconstruction with a disciplined hardware boundary—not a drop-in replica of a historical J-Machine board.</p>
+      <p>This repository delivers a complete, locally executable J-Machine reconstruction with a clean hardware boundary—not a drop-in hardware replica of an original J-Machine board.</p>
     </section>
 
     <footer>
-      <p>Primary local references: <a href="../README.md">README</a>, <a href="CONFORMANCE.md">conformance status</a>, <a href="FLOATING_POINT.md">floating-point contract</a>, and <a href="../aws_f2/README.md">AWS F2 target</a>. This page has no external fonts, scripts, images, or runtime dependencies.</p>
+      <p>Local references: <a href="../README.md">README</a>, <a href="CONFORMANCE.md">conformance status</a>, <a href="FLOATING_POINT.md">floating-point architecture</a>, <a href="../web/README.md">browser workbench</a>, and <a href="../aws_f2/README.md">AWS F2 target</a>. This page uses zero external fonts, scripts, images, or runtime dependencies.</p>
     </footer>
   </main>
 </body>

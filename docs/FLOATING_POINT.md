@@ -1,75 +1,87 @@
 # Floating-point architecture
 
-The MDP Architecture Version 11 instruction and tag encodings do not define
-floating-point operations.  This implementation therefore does not consume a
-spare opcode or reinterpret one of the sixteen historical tags.  Floating
-values are stored as standard IEEE binary32 or binary64 bit strings in one or
-two `INT`-tagged payload words and are evaluated by a target service.
+MDP Version 11 defines no floating-point instructions or tags. Rather than consuming a spare opcode or reinterpreting one of the 16 historical tags, the J-Machine stores IEEE binary32 and binary64 values as raw bit strings in one or two `INT`-tagged payload words and evaluates them through a dedicated floating-point service.
 
-That service has one ready/valid request and one backpressured response.  Its
-contract is independent of the implementation target:
+## Service contract
 
-- `format`: binary32 or binary64;
-- `operation`: add, subtract, multiply, fused multiply-add, divide, square
-  root, quiet compare, signed/unsigned 32-bit integer conversion, or binary32
-  / binary64 precision conversion;
-- all five IEEE rounding directions supported by HardFloat, plus round-to-odd;
-- selectable tininess detection before or after rounding; and
-- the five sticky IEEE flags in `{invalid, divide-by-zero, overflow,
-  underflow, inexact}` order.
+The service exposes one ready/valid request channel and one backpressured response channel. Its contract stays independent of the target implementation:
 
-`rtl/fpu/j_fpu_hardfloat.sv` is the FPGA-capable implementation of this
-contract.  It converts standard encodings into HardFloat's recoded format,
-uses Berkeley HardFloat Release 1 for every arithmetic result, and converts
-back only at the service boundary.  Addition, multiplication, FMA,
-comparisons, and conversions are captured after one request cycle.  The
-Release 1 `_small` divider/square-root unit is iterative and holds the service
-busy until its result is available.  The service always retains a completed
-response until its consumer accepts it.
+- **`format`**: IEEE binary32 or binary64.
+- **`operation`**: add, subtract, multiply, fused multiply-add, divide, square root, quiet compare, signed or unsigned 32-bit integer conversion, or binary32/binary64 precision conversion.
+- **Rounding**: All five IEEE rounding directions supported by HardFloat, plus round-to-odd.
+- **Tininess detection**: Selectable before or after rounding.
+- **Exception flags**: Five sticky IEEE flags in `{invalid, divide-by-zero, overflow, underflow, inexact}` order.
+
+Set the optional `ENABLE_F64` parameter to choose between compact binary32-only per-core instances and full binary32 + binary64 support. Changing `ENABLE_F64` leaves the binary32 ABI unchanged.
+
+## HardFloat pipeline
+
+`rtl/fpu/j_fpu_hardfloat.sv` implements this contract for FPGA targets using a three-stage pipeline around Berkeley HardFloat Release 1:
+
+1. **Stage 0 -> Stage 1 (recode and register)**: Converts standard IEEE inputs into HardFloat's recoded format with `fNToRecFN` and registers operands, operation metadata, and iterative tininess control.
+2. **Stage 1 -> Stage 2 (execute)**: Folds add, subtract, multiply, and fused multiply-add onto a single `mulAddRecFN` per precision alongside quiet comparison (`compareRecFN`), integer conversion (`iNToRecFN` and `recFNToIN`), and format conversion (`recFNToRecFN`). The Release 1 `divSqrtRecFN_small` unit executes iterative divide and square root and holds the service busy until completion.
+3. **Stage 2 -> Stage 3 (unrecode and respond)**: Shares two `recFNToFN` unrecoders (one binary32, one binary64) across all recoded datapaths, registers the response, and holds it until the consumer asserts `response_ready`.
 
 ## Memory-mapped ABI
 
-`j_fpu_mmio.sv` maps the service onto ten words at the target-selected base
-address (default `0xfff00`).  This is a fabric adapter, not part of the MDP
-core, so an FPGA target can instantiate one FPU per node, arbitrate several
-nodes onto a shared FPU, or route requests to a dedicated service node without
-changing compiler-visible semantics.
+`rtl/fpu/j_fpu_mmio.sv` maps the service onto 10 words at a target-selected base address (default `0xfff00`). Because this adapter sits on the local memory bus outside the MDP core, each node can attach a dedicated per-core FPU without altering MDP opcodes, tags, or memory semantics.
+
+### Register map
 
 | Offset | Access | Meaning |
 | --- | --- | --- |
-| `0` | R/W | control/start |
-| `1`, `2` | R/W | operand A low/high |
-| `3`, `4` | R/W | operand B low/high |
-| `5`, `6` | R/W | operand C low/high |
-| `7`, `8` | R | result low/high |
-| `9` | R/W | status / write-one-to-clear done |
+| `0` | R/W | Control / start |
+| `1`, `2` | R/W | Operand A low / high |
+| `3`, `4` | R/W | Operand B low / high |
+| `5`, `6` | R/W | Operand C low / high |
+| `7`, `8` | R | Result low / high |
+| `9` | R/W | Status / write-one-to-clear `done` (`[1]`) and `write_error` (`[11]`) |
 
-Control bits are operation `[4:0]`, format `[5]`, rounding mode `[8:6]`,
-tininess-after-rounding `[9]`, and start `[31]`.  Status bits are busy `[0]`,
-done `[1]`, exception flags `[6:2]`, and comparison
-`{unordered, greater, equal, less}` in `[10:7]`.  Every MMIO word must have the
-architectural `INT` tag.  Invalid addresses, tags, operations, and rounding
-encodings return the adapter's error response rather than silently changing
-the request.
+### Control register (offset `0`)
 
-Binary64 words use little-word order: the low 32 bits are at the lower word
-address.  The ABI intentionally transports bits rather than relying on an MDP
-floating tag.  Compiler type checking retains the C distinction between
-integer, `float`, and `double`; only the machine-level transport representation
-is shared.
+| Bits | Field |
+| --- | --- |
+| `[4:0]` | Operation |
+| `[5]` | Format |
+| `[8:6]` | Rounding mode |
+| `[9]` | Tininess after rounding |
+| `[31]` | Start |
 
-## 512-node FPGA topology
+### Status register (offset `9`)
 
-Instantiating 512 complete binary64 FMA/divide/square-root blocks is a valid
-semantic configuration but is unlikely to be the best use of a single FPGA.
-The service boundary keeps three implementation choices open:
+| Bits | Field |
+| --- | --- |
+| `[0]` | Busy |
+| `[1]` | Done (write-one-to-clear) |
+| `[6:2]` | Exception flags |
+| `[10:7]` | Comparison `{unordered, greater, equal, less}` |
+| `[11]` | Sticky write error (`STATUS[11]`, write-one-to-clear) |
 
-1. a per-node binary32 unit, with binary64 or divide/square-root sent to a
-   shared service;
-2. one FPU per tile or mesh plane behind deterministic arbitration; or
-3. dedicated FPU nodes reached with ordinary J-Machine messages.
+### Transport, timing, and error rules
 
-These are area/latency placement choices, not alternate floating semantics.
-The Verilator target first verifies one complete service.  FPGA synthesis and
-resource measurements must choose a concrete device and topology before any
-area claim is meaningful.
+- **Tags and word order**: Tag every MMIO word with the architectural `INT` tag. Store binary64 values in little-word order, placing the low 32 bits at the lower word address. The ABI transports raw bits instead of adding an MDP floating-point tag; compiler type checking preserves the C distinction between integer, `float`, and `double`, sharing only the machine-level transport format.
+- **Launch isolation**: Dedicated launch registers snapshot control and operands when start fires, isolating an in-flight request from subsequent staging writes while `!service_request_ready`. `memory_request_ready` is purely registered with no combinational valid/data-to-ready path.
+- **Write responses**: `RESPOND_ON_WRITE` defaults to `1` for standalone bus tests. Set it to `0` when binding to an MDP node's write-without-response memory port.
+- **Write errors**: The following conditions latch the sticky `STATUS[11]` write-error flag (clear it by writing `1` to `STATUS[11]`) and assert `memory_response_error` when `RESPOND_ON_WRITE = 1`:
+  - Invalid addresses
+  - Non-`INT` tags
+  - Writes to read-only result words
+  - Invalid operation or rounding encodings
+  - Binary64 or float-precision conversion requests when `ENABLE_F64 = 0`
+  - Start requests issued while busy
+
+## Per-core node integration
+
+Each MDP node owns a dedicated per-core FPU instead of sharing a mesh-wide or tiled arbiter. This topology preserves node independence and predictable local latency across the 3-D mesh.
+
+`rtl/fpu/j_node_fpu.sv` wraps `j_node` with a per-core `j_fpu_mmio` (`RESPOND_ON_WRITE = 0`) and `j_fpu_hardfloat` instance on the node's local processor memory port. Accesses to `BASE_ADDRESS..BASE_ADDRESS + 9` route to the local FPU MMIO adapter, all other addresses pass directly to node memory, and the QRB port remains unchanged. For area-constrained 512-node FPGA targets, set `ENABLE_F64` to choose compact binary32-only or full binary32 + binary64 per-core units without changing software-visible binary32 semantics.
+
+## Verification
+
+Run the Bazel test targets to verify the standalone service, MMIO adapter, and per-core node wrapper:
+
+- `//rtl/fpu:j_fpu_hardfloat_test`
+- `//rtl/fpu:j_fpu_mmio_hardfloat_test`
+- `//rtl/fpu:j_node_fpu_test`
+
+Before making any FPGA area claim, select a concrete target device and `ENABLE_F64` configuration and run synthesis and resource measurements on that target.

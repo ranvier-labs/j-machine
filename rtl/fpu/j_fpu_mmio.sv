@@ -1,5 +1,7 @@
 module j_fpu_mmio #(
-  parameter j_machine_pkg::mdp_phys_addr_t BASE_ADDRESS = 20'hfff00
+  parameter j_machine_pkg::mdp_phys_addr_t BASE_ADDRESS = 20'hfff00,
+  parameter bit RESPOND_ON_WRITE = 1'b1,
+  parameter bit ENABLE_F64 = 1'b1
 ) (
   input  logic clk,
   input  logic reset,
@@ -46,11 +48,20 @@ module j_fpu_mmio #(
   logic [63:0] operand_a_reg;
   logic [63:0] operand_b_reg;
   logic [63:0] operand_c_reg;
+
+  // Dedicated launch registers isolate an in-flight service request from
+  // subsequent MMIO register writes while !service_request_ready.
+  logic [31:0] launch_control_reg;
+  logic [63:0] launch_a_reg;
+  logic [63:0] launch_b_reg;
+  logic [63:0] launch_c_reg;
+
   logic [63:0] result_reg;
   j_fpu_exception_flags_t exception_flags_reg;
   j_fpu_compare_t compare_reg;
   logic busy_reg;
   logic done_reg;
+  logic write_error_reg;
   logic service_request_valid_reg;
 
   logic memory_response_valid_reg;
@@ -58,22 +69,23 @@ module j_fpu_mmio #(
   logic memory_response_error_reg;
   logic address_in_range;
   logic [7:0] address_offset;
-  logic start_request;
   logic operation_valid;
   logic rounding_valid;
+  logic format_supported;
   logic [31:0] status_value;
 
   assign address_in_range = memory_request_address >= BASE_ADDRESS &&
       memory_request_address < BASE_ADDRESS + 20'd10;
   assign address_offset = 8'(memory_request_address - BASE_ADDRESS);
-  assign start_request = memory_request_valid && memory_request_write &&
-      address_in_range && address_offset == CONTROL &&
-      memory_request_wdata[31];
   assign operation_valid = memory_request_wdata[4:0] <= J_FPU_F64_TO_F32;
   assign rounding_valid = memory_request_wdata[8:6] <= J_FPU_ROUND_NEAR_MAX_MAG ||
       memory_request_wdata[8:6] == J_FPU_ROUND_ODD;
-  assign memory_request_ready = !memory_response_valid_reg &&
-      !(start_request && busy_reg);
+  assign format_supported = ENABLE_F64 ||
+      ((memory_request_wdata[5] == J_FPU_BINARY32) &&
+       (memory_request_wdata[4:0] != J_FPU_F32_TO_F64) &&
+       (memory_request_wdata[4:0] != J_FPU_F64_TO_F32));
+  // Purely registered readiness: no combinational valid/data -> ready path.
+  assign memory_request_ready = !memory_response_valid_reg;
 
   always_comb begin
     status_value = 32'b0;
@@ -81,7 +93,11 @@ module j_fpu_mmio #(
     status_value[1] = done_reg;
     status_value[6:2] = exception_flags_reg;
     status_value[10:7] = compare_reg;
+    status_value[11] = write_error_reg;
   end
+
+  logic _unused_ok;
+  assign _unused_ok = &{1'b0, launch_control_reg[31:10]};
 
   always_ff @(posedge clk) begin
     if (reset) begin
@@ -89,11 +105,16 @@ module j_fpu_mmio #(
       operand_a_reg <= 64'b0;
       operand_b_reg <= 64'b0;
       operand_c_reg <= 64'b0;
+      launch_control_reg <= 32'b0;
+      launch_a_reg <= 64'b0;
+      launch_b_reg <= 64'b0;
+      launch_c_reg <= 64'b0;
       result_reg <= 64'b0;
       exception_flags_reg <= 5'b0;
       compare_reg <= 4'b0;
       busy_reg <= 1'b0;
       done_reg <= 1'b0;
+      write_error_reg <= 1'b0;
       service_request_valid_reg <= 1'b0;
       memory_response_valid_reg <= 1'b0;
       memory_response_rdata_reg <= mdp_int(32'b0);
@@ -107,52 +128,75 @@ module j_fpu_mmio #(
       end
 
       if (memory_request_valid && memory_request_ready) begin
-        memory_response_valid_reg <= 1'b1;
         memory_response_rdata_reg <= mdp_int(32'b0);
-        if (!address_in_range) begin
-          memory_response_error_reg <= 1'b1;
-        end else if (memory_request_write &&
-            mdp_tag(memory_request_wdata) != MDP_TAG_INT) begin
-          memory_response_error_reg <= 1'b1;
-        end else if (memory_request_write) begin
-          unique case (address_offset)
-            CONTROL: begin
-              control_reg <= {1'b0, memory_request_wdata[30:0]};
-              if (memory_request_wdata[31]) begin
-                if (!operation_valid || !rounding_valid) begin
-                  memory_response_error_reg <= 1'b1;
+        if (memory_request_write) begin
+          logic write_err;
+          write_err = 1'b0;
+          if (RESPOND_ON_WRITE) begin
+            memory_response_valid_reg <= 1'b1;
+          end
+          if (!address_in_range || mdp_tag(memory_request_wdata) != MDP_TAG_INT) begin
+            write_err = 1'b1;
+          end else begin
+            unique case (address_offset)
+              CONTROL: begin
+                if (memory_request_wdata[31]) begin
+                  if (busy_reg || !operation_valid || !rounding_valid || !format_supported) begin
+                    write_err = 1'b1;
+                  end else begin
+                    control_reg <= {1'b0, memory_request_wdata[30:0]};
+                    launch_control_reg <= {1'b0, memory_request_wdata[30:0]};
+                    launch_a_reg <= operand_a_reg;
+                    launch_b_reg <= operand_b_reg;
+                    launch_c_reg <= operand_c_reg;
+                    busy_reg <= 1'b1;
+                    done_reg <= 1'b0;
+                    exception_flags_reg <= 5'b0;
+                    compare_reg <= 4'b0;
+                    service_request_valid_reg <= 1'b1;
+                  end
                 end else begin
-                  busy_reg <= 1'b1;
-                  done_reg <= 1'b0;
-                  exception_flags_reg <= 5'b0;
-                  compare_reg <= 4'b0;
-                  service_request_valid_reg <= 1'b1;
+                  control_reg <= {1'b0, memory_request_wdata[30:0]};
                 end
               end
+              OPERAND_A_LOW: operand_a_reg[31:0] <= memory_request_wdata[31:0];
+              OPERAND_A_HIGH: operand_a_reg[63:32] <= memory_request_wdata[31:0];
+              OPERAND_B_LOW: operand_b_reg[31:0] <= memory_request_wdata[31:0];
+              OPERAND_B_HIGH: operand_b_reg[63:32] <= memory_request_wdata[31:0];
+              OPERAND_C_LOW: operand_c_reg[31:0] <= memory_request_wdata[31:0];
+              OPERAND_C_HIGH: operand_c_reg[63:32] <= memory_request_wdata[31:0];
+              STATUS: begin
+                if (memory_request_wdata[1]) done_reg <= 1'b0;
+                if (memory_request_wdata[11]) write_error_reg <= 1'b0;
+              end
+              default: write_err = 1'b1;
+            endcase
+          end
+          if (write_err) begin
+            write_error_reg <= 1'b1;
+            if (RESPOND_ON_WRITE) begin
+              memory_response_error_reg <= 1'b1;
             end
-            OPERAND_A_LOW: operand_a_reg[31:0] <= memory_request_wdata[31:0];
-            OPERAND_A_HIGH: operand_a_reg[63:32] <= memory_request_wdata[31:0];
-            OPERAND_B_LOW: operand_b_reg[31:0] <= memory_request_wdata[31:0];
-            OPERAND_B_HIGH: operand_b_reg[63:32] <= memory_request_wdata[31:0];
-            OPERAND_C_LOW: operand_c_reg[31:0] <= memory_request_wdata[31:0];
-            OPERAND_C_HIGH: operand_c_reg[63:32] <= memory_request_wdata[31:0];
-            STATUS: if (memory_request_wdata[1]) done_reg <= 1'b0;
-            default: memory_response_error_reg <= 1'b1;
-          endcase
+          end
         end else begin
-          unique case (address_offset)
-            CONTROL: memory_response_rdata_reg <= mdp_int(control_reg);
-            OPERAND_A_LOW: memory_response_rdata_reg <= mdp_int(operand_a_reg[31:0]);
-            OPERAND_A_HIGH: memory_response_rdata_reg <= mdp_int(operand_a_reg[63:32]);
-            OPERAND_B_LOW: memory_response_rdata_reg <= mdp_int(operand_b_reg[31:0]);
-            OPERAND_B_HIGH: memory_response_rdata_reg <= mdp_int(operand_b_reg[63:32]);
-            OPERAND_C_LOW: memory_response_rdata_reg <= mdp_int(operand_c_reg[31:0]);
-            OPERAND_C_HIGH: memory_response_rdata_reg <= mdp_int(operand_c_reg[63:32]);
-            RESULT_LOW: memory_response_rdata_reg <= mdp_int(result_reg[31:0]);
-            RESULT_HIGH: memory_response_rdata_reg <= mdp_int(result_reg[63:32]);
-            STATUS: memory_response_rdata_reg <= mdp_int(status_value);
-            default: memory_response_error_reg <= 1'b1;
-          endcase
+          memory_response_valid_reg <= 1'b1;
+          if (!address_in_range) begin
+            memory_response_error_reg <= 1'b1;
+          end else begin
+            unique case (address_offset)
+              CONTROL: memory_response_rdata_reg <= mdp_int(control_reg);
+              OPERAND_A_LOW: memory_response_rdata_reg <= mdp_int(operand_a_reg[31:0]);
+              OPERAND_A_HIGH: memory_response_rdata_reg <= mdp_int(operand_a_reg[63:32]);
+              OPERAND_B_LOW: memory_response_rdata_reg <= mdp_int(operand_b_reg[31:0]);
+              OPERAND_B_HIGH: memory_response_rdata_reg <= mdp_int(operand_b_reg[63:32]);
+              OPERAND_C_LOW: memory_response_rdata_reg <= mdp_int(operand_c_reg[31:0]);
+              OPERAND_C_HIGH: memory_response_rdata_reg <= mdp_int(operand_c_reg[63:32]);
+              RESULT_LOW: memory_response_rdata_reg <= mdp_int(result_reg[31:0]);
+              RESULT_HIGH: memory_response_rdata_reg <= mdp_int(result_reg[63:32]);
+              STATUS: memory_response_rdata_reg <= mdp_int(status_value);
+              default: memory_response_error_reg <= 1'b1;
+            endcase
+          end
         end
       end
 
@@ -167,18 +211,19 @@ module j_fpu_mmio #(
   end
 
   assign service_request_valid = service_request_valid_reg;
-  assign service_request_operation = j_fpu_operation_t'(control_reg[4:0]);
-  assign service_request_format = j_fpu_format_t'(control_reg[5]);
-  assign service_request_rounding = j_fpu_rounding_t'(control_reg[8:6]);
-  assign service_request_tininess_after_rounding = control_reg[9];
-  assign service_request_a = operand_a_reg;
-  assign service_request_b = operand_b_reg;
-  assign service_request_c = operand_c_reg;
+  assign service_request_operation = j_fpu_operation_t'(launch_control_reg[4:0]);
+  assign service_request_format = j_fpu_format_t'(launch_control_reg[5]);
+  assign service_request_rounding = j_fpu_rounding_t'(launch_control_reg[8:6]);
+  assign service_request_tininess_after_rounding = launch_control_reg[9];
+  assign service_request_a = launch_a_reg;
+  assign service_request_b = launch_b_reg;
+  assign service_request_c = launch_c_reg;
   assign service_response_ready = busy_reg;
   assign memory_response_valid = memory_response_valid_reg;
   assign memory_response_rdata = memory_response_rdata_reg;
   assign memory_response_error = memory_response_error_reg;
 
+`ifndef SYNTHESIS
   property request_held_until_accepted;
     @(posedge clk) disable iff (reset)
       service_request_valid && !service_request_ready |=> service_request_valid &&
@@ -187,4 +232,5 @@ module j_fpu_mmio #(
           service_request_a, service_request_b, service_request_c});
   endproperty
   assert property (request_held_until_accepted);
+`endif
 endmodule

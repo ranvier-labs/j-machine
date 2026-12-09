@@ -3,6 +3,7 @@
 
 package j_machine_pkg;
   // Message-Driven Processor Architecture, version 11 (AIM-1069).
+  /* verilator lint_off UNUSEDPARAM */
   localparam int MDP_WORD_WIDTH = 36;
   localparam int MDP_DATA_WIDTH = 32;
   localparam int MDP_TAG_WIDTH  = 4;
@@ -23,6 +24,7 @@ package j_machine_pkg;
   localparam int J_PORT_Y_POS = 4;
   localparam int J_PORT_Z_NEG = 5;
   localparam int J_PORT_Z_POS = 6;
+  /* verilator lint_on UNUSEDPARAM */
 
   typedef logic [MDP_WORD_WIDTH-1:0] mdp_word_t;
   typedef logic [MDP_INSN_WIDTH-1:0] mdp_instruction_t;
@@ -132,6 +134,7 @@ package j_machine_pkg;
   // Canonical internal representation of the routing header placed in an
   // 18-bit flow-control digit by the network output interface.  The pin-level
   // 9-bit serializer is deliberately a separate target adapter.
+  /* verilator lint_off UNUSEDPARAM */
   localparam int J_HEADER_MARK_BIT = 17;
   localparam int J_HEADER_DIM_MSB = 16;
   localparam int J_HEADER_DIM_LSB = 15;
@@ -139,6 +142,7 @@ package j_machine_pkg;
   localparam int J_HEADER_NEG_BIT = 13;
   localparam int J_HEADER_COORD_MSB = 5;
   localparam int J_HEADER_COORD_LSB = 0;
+  /* verilator lint_on UNUSEDPARAM */
 
   function automatic mdp_word_t mdp_word(
       input logic [3:0] tag,
@@ -147,6 +151,7 @@ package j_machine_pkg;
     return {tag, data};
   endfunction
 
+  /* verilator lint_off UNUSEDSIGNAL */
   function automatic logic [3:0] mdp_tag(input mdp_word_t word);
     return word[35:32];
   endfunction
@@ -154,6 +159,7 @@ package j_machine_pkg;
   function automatic logic [31:0] mdp_data(input mdp_word_t word);
     return word[31:0];
   endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
 
   function automatic mdp_word_t mdp_bool(input logic value);
     return mdp_word(MDP_TAG_BOOL, {31'b0, value});
@@ -210,6 +216,7 @@ package j_machine_pkg;
     return {2'b11, high_instruction, low_instruction};
   endfunction
 
+  /* verilator lint_off UNUSEDSIGNAL */
   function automatic logic mdp_is_instruction_word(input mdp_word_t word);
     return word[35:34] == 2'b11;
   endfunction
@@ -221,6 +228,7 @@ package j_machine_pkg;
   function automatic mdp_instruction_t mdp_low_instruction(input mdp_word_t word);
     return word[16:0];
   endfunction
+  /* verilator lint_on UNUSEDSIGNAL */
 
   function automatic logic [6:0] mdp_op0_r(input logic [1:0] number);
     return {5'b00000, number};

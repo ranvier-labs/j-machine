@@ -180,6 +180,7 @@ module j_node (
     .debug_registers
   );
 `ifdef J_MACHINE_NETWORK_TRACE
+`ifndef SYNTHESIS
   import "DPI-C" function void jmc_trace_endpoint(
       input int unsigned node, kind, priority_index, aux,
       input longint unsigned value, input int unsigned flags, ip);
@@ -217,5 +218,6 @@ module j_node (
             int'(suspend_early), int'(core.instruction_word_offset));
     end
   end
+`endif
 `endif
 endmodule

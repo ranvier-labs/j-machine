@@ -4,6 +4,25 @@ load("@rules_verilog//verilog:defs.bzl", "verilog_library")
 
 package(default_visibility = ["//visibility:public"])
 
+# Targeted warning waivers for upstream @berkeley_hardfloat Verilog-2001 sources.
+# Never use -Wno-fatal here; our own rtl/fpu/*.sv sources must remain warning-free.
+_HARDFLOAT_UPSTREAM_VOPTS = [
+    "--assert",
+    "-Wall",
+    "-Wno-DECLFILENAME",
+    "-Wno-GENUNNAMED",
+    "-Wno-UNUSEDPARAM",
+    "-Wno-UNUSEDSIGNAL",
+    "-Wno-VARHIDDEN",
+    "-Wno-WIDTHEXPAND",
+    "-Wno-WIDTHTRUNC",
+]
+
+verilog_library(
+    name = "j_fpu_pkg_rtl",
+    srcs = ["j_fpu_pkg.sv"],
+)
+
 verilog_library(
     name = "j_fpu_hardfloat_rtl",
     srcs = [
@@ -11,6 +30,15 @@ verilog_library(
         "j_fpu_hardfloat.sv",
     ],
     deps = ["@berkeley_hardfloat//:hardfloat"],
+)
+
+verilog_library(
+    name = "j_fpu_mmio_rtl",
+    srcs = ["j_fpu_mmio.sv"],
+    deps = [
+        ":j_fpu_pkg_rtl",
+        "//rtl:j_machine_pkg",
+    ],
 )
 
 verilog_library(
@@ -25,14 +53,36 @@ verilog_library(
     ],
 )
 
+verilog_library(
+    name = "j_node_fpu_rtl",
+    srcs = ["j_node_fpu.sv"],
+    deps = [
+        ":j_fpu_mmio_hardfloat_rtl",
+        "//rtl:j_node_rtl",
+    ],
+)
+
+verilog_library(
+    name = "j_node_fpu_test_rtl",
+    srcs = ["j_node_fpu_test_top.sv"],
+    deps = [":j_node_fpu_rtl"],
+    top_module = "j_node_fpu_test_top",
+)
+
 verilator_cc_library(
     name = "j_fpu_hardfloat_verilated",
     module = ":j_fpu_hardfloat_rtl",
     module_top = "j_fpu_hardfloat",
+    vopts = _HARDFLOAT_UPSTREAM_VOPTS,
+)
+
+verilator_cc_library(
+    name = "j_fpu_mmio_verilated",
+    module = ":j_fpu_mmio_rtl",
+    module_top = "j_fpu_mmio",
     vopts = [
         "--assert",
         "-Wall",
-        "-Wno-fatal",
     ],
 )
 
@@ -40,11 +90,14 @@ verilator_cc_library(
     name = "j_fpu_mmio_hardfloat_verilated",
     module = ":j_fpu_mmio_hardfloat_rtl",
     module_top = "j_fpu_mmio_hardfloat",
-    vopts = [
-        "--assert",
-        "-Wall",
-        "-Wno-fatal",
-    ],
+    vopts = _HARDFLOAT_UPSTREAM_VOPTS,
+)
+
+verilator_cc_library(
+    name = "j_node_fpu_test_verilated",
+    module = ":j_node_fpu_test_rtl",
+    module_top = "j_node_fpu_test_top",
+    vopts = _HARDFLOAT_UPSTREAM_VOPTS,
 )
 
 cc_test(
@@ -63,5 +116,16 @@ cc_test(
     srcs = ["j_fpu_mmio_hardfloat_test.cpp"],
     copts = ["-std=c++20"],
     size = "small",
-    deps = [":j_fpu_mmio_hardfloat_verilated"],
+    deps = [
+        ":j_fpu_mmio_hardfloat_verilated",
+        ":j_fpu_mmio_verilated",
+    ],
+)
+
+cc_test(
+    name = "j_node_fpu_test",
+    srcs = ["j_node_fpu_test.cpp"],
+    copts = ["-std=c++20"],
+    size = "small",
+    deps = [":j_node_fpu_test_verilated"],
 )

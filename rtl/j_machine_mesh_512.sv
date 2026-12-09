@@ -35,8 +35,10 @@ module j_machine_mesh_512 (
   output logic [511:0][j_machine_pkg::J_PRIORITIES-1:0] node_queue_pending,
   output logic [511:0][j_machine_pkg::J_PRIORITIES-1:0] node_queue_full
 );
-  // The historical 512-node configuration is a true 8 x 8 x 8 mesh. Node
-  // numbering remains x + 8 * (y + 8 * z), so node 511 is coordinate (7,7,7).
+  // The historical 512-node configuration is a true 8 x 8 x 8 mesh. Flat mesh
+  // port indexing uses ID = x + 8 * (y + 8 * z) (so slot 511 is coordinate
+  // (7, 7, 7)), while architectural MDP node numbers (NNR) pack coordinates as
+  // {z[5:0], y[4:0], x[4:0]} = x | (y << 5) | (z << 10) (16'h1ce7 at (7,7,7)).
   j_machine_mesh #(
     .X_SIZE(8),
     .Y_SIZE(8),

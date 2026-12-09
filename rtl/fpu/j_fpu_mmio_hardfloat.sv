@@ -1,5 +1,7 @@
 module j_fpu_mmio_hardfloat #(
-  parameter j_machine_pkg::mdp_phys_addr_t BASE_ADDRESS = 20'hfff00
+  parameter j_machine_pkg::mdp_phys_addr_t BASE_ADDRESS = 20'hfff00,
+  parameter bit RESPOND_ON_WRITE = 1'b1,
+  parameter bit ENABLE_F64 = 1'b1
 ) (
   input  logic clk,
   input  logic reset,
@@ -27,7 +29,11 @@ module j_fpu_mmio_hardfloat #(
   j_fpu_pkg::j_fpu_exception_flags_t service_response_exception_flags;
   j_fpu_pkg::j_fpu_compare_t service_response_compare;
 
-  j_fpu_mmio #(.BASE_ADDRESS(BASE_ADDRESS)) mmio (
+  j_fpu_mmio #(
+    .BASE_ADDRESS(BASE_ADDRESS),
+    .RESPOND_ON_WRITE(RESPOND_ON_WRITE),
+    .ENABLE_F64(ENABLE_F64)
+  ) mmio (
     .clk,
     .reset,
     .memory_request_valid,
@@ -54,7 +60,9 @@ module j_fpu_mmio_hardfloat #(
     .service_response_compare
   );
 
-  j_fpu_hardfloat hardfloat (
+  j_fpu_hardfloat #(
+    .ENABLE_F64(ENABLE_F64)
+  ) hardfloat (
     .clk,
     .reset,
     .request_valid(service_request_valid),

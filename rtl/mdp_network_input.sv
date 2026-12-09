@@ -49,9 +49,11 @@ module mdp_network_input (
           if (!have_high[priority_index]) begin
             high_half[priority_index] <= link_flit[priority_index];
             have_high[priority_index] <= 1'b1;
+`ifndef SYNTHESIS
             // A well-formed MDP message always ends on a 36-bit word boundary.
             assert (!link_tail[priority_index])
               else $error("J-network tail arrived on the high half of an MDP word");
+`endif
           end else begin
             have_high[priority_index] <= 1'b0;
             buffered_word[priority_index]

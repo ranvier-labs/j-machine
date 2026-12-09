@@ -57,6 +57,7 @@ module j_mdp_core (
 
   typedef enum logic [4:0] {
     CORE_FETCH,
+    CORE_FETCH_REQ,
     CORE_FETCH_WAIT,
     CORE_EXECUTE,
     CORE_OP0_READ,
@@ -108,10 +109,9 @@ module j_mdp_core (
   logic execution_priority;
   logic execution_background;
   logic [19:0] instruction_word_offset;
+  mdp_phys_addr_t fetch_request_address;
   mdp_word_t operand0_register;
   logic operand0_loaded;
-  logic [1:0] operand0_address_register;
-  destination_kind_t operand0_destination_kind;
   mdp_phys_addr_t operand0_memory_address;
 
   mdp_fault_t pending_fault;
@@ -163,6 +163,8 @@ module j_mdp_core (
   logic fetch_address_fault;
   mdp_fault_t fetch_fault_number;
   mdp_phys_addr_t fetch_physical_address;
+  logic exec_checked;
+  logic fetch_can_issue;
 
   function automatic mdp_word_t increment_ip(input mdp_word_t value);
     mdp_word_t result;
@@ -217,33 +219,6 @@ module j_mdp_core (
     endcase
   endfunction
 
-  function automatic logic [31:0] arithmetic_shift(
-      input logic [31:0] value,
-      input logic signed [31:0] amount
-  );
-    if (amount >= 32) return value[31] ? 32'hffff_ffff : 32'b0;
-    if (amount <= -32) return value[31] ? 32'hffff_ffff : 32'b0;
-    if (amount < 0) return $signed(value) >>> -amount;
-    return value << amount;
-  endfunction
-
-  function automatic logic [31:0] logical_shift(
-      input logic [31:0] value,
-      input logic signed [31:0] amount
-  );
-    if (amount >= 32 || amount <= -32) return 32'b0;
-    if (amount < 0) return value >> -amount;
-    return value << amount;
-  endfunction
-
-  function automatic logic [31:0] rotate_left(
-      input logic [31:0] value,
-      input logic [4:0] amount
-  );
-    if (amount == 0) return value;
-    return (value << amount) | (value >> (32 - amount));
-  endfunction
-
   function automatic logic [31:0] find_first_bit(input logic [31:0] value);
     logic sign_bit;
     logic found;
@@ -251,15 +226,68 @@ module j_mdp_core (
     begin
       sign_bit = value[31];
       found = 1'b0;
-      result = 31;
+      result = 32'd31;
       for (int bit_index = 30; bit_index >= 0; bit_index--) begin
         if (!found && value[bit_index] != sign_bit) begin
-          result = 30 - bit_index;
+          result = 32'(30 - bit_index);
           found = 1'b1;
         end
       end
       return result;
     end
+  endfunction
+
+  function automatic logic [31:0] execute_shift(
+      input logic [31:0] value,
+      input logic signed [31:0] amount,
+      input logic is_arithmetic
+  );
+    logic [4:0] shift_mag;
+    logic signed [32:0] signed_src;
+    begin
+      if (amount >= 32) begin
+        return 32'b0;
+      end else if (amount <= -32) begin
+        return (is_arithmetic && value[31]) ? 32'hffff_ffff : 32'b0;
+      end else if (amount < 0) begin
+        shift_mag = 5'(-amount);
+        signed_src = {is_arithmetic && value[31], value};
+        return 32'(signed_src >>> shift_mag);
+      end else begin
+        shift_mag = amount[4:0];
+        return value << shift_mag;
+      end
+    end
+  endfunction
+
+  function automatic logic shift_left_overflow(
+      input logic [31:0] value,
+      input logic signed [31:0] amount,
+      input logic is_arithmetic
+  );
+    logic [31:0] ffb;
+    logic [31:0] max_safe_shift;
+    begin
+      if (amount <= 0 || value == 32'b0) return 1'b0;
+      ffb = find_first_bit(value);
+      max_safe_shift = is_arithmetic
+          ? ffb
+          : (value[31] ? 32'd0 : (ffb + 32'd1));
+      return $unsigned(amount) > max_safe_shift;
+    end
+  endfunction
+
+  function automatic logic [31:0] rotate_left(
+      input logic [31:0] value,
+      input logic [4:0] amount
+  );
+    if (amount == 5'd0) return value;
+    return (value << amount) | (value >> (6'd32 - {1'b0, amount}));
+  endfunction
+
+  function automatic logic is_send_opcode(input logic [5:0] op);
+    return op == MDP_OP_SEND || op == MDP_OP_SENDE
+        || op == MDP_OP_SEND2 || op == MDP_OP_SEND2E;
   endfunction
 
   function automatic logic signed_add_overflow(
@@ -291,41 +319,60 @@ module j_mdp_core (
   endfunction
 
 `ifdef J_MACHINE_NETWORK_TRACE
+`ifndef SYNTHESIS
   import "DPI-C" function void jmc_trace_endpoint(
       input int unsigned node, kind, priority_index, aux,
       input longint unsigned value, input int unsigned flags, ip);
 `endif
+`endif
 
   task automatic begin_fault(
+      input logic [1:0] target_context,
+      input logic target_priority,
+      input logic [19:0] trace_ip_offset,
       input mdp_fault_t requested_fault,
       input logic instruction_specific,
       input mdp_word_t saved_operand0,
       input mdp_word_t saved_operand1
   );
     mdp_fault_t selected_fault;
+    logic _unused_trace_ip;
     begin
+      _unused_trace_ip = &{1'b0, trace_ip_offset};
       selected_fault = requested_fault;
-      if (ip_register[execution_context][30]) begin
+      if (ip_register[target_context][30]) begin
         selected_fault = MDP_FAULT_CATASTROPHE;
       end
 `ifdef J_MACHINE_NETWORK_TRACE
-      jmc_trace_endpoint(int'(node_number), 9, int'(execution_priority), int'(selected_fault),
-          64'(saved_operand0), 0, int'(instruction_word_offset));
-      jmc_trace_endpoint(int'(node_number), 9, int'(execution_priority), int'(selected_fault),
-          64'(saved_operand1), 1, int'(instruction_word_offset));
+`ifndef SYNTHESIS
+      jmc_trace_endpoint(int'(node_number), 9, int'(target_priority), int'(selected_fault),
+          64'(saved_operand0), 0, int'(trace_ip_offset));
+      jmc_trace_endpoint(int'(node_number), 9, int'(target_priority), int'(selected_fault),
+          64'(saved_operand1), 1, int'(trace_ip_offset));
+`endif
 `endif
       pending_fault <= selected_fault;
       last_fault <= selected_fault;
-      fault_context <= execution_context;
-      fault_priority <= execution_priority;
-      fip_register[execution_context] <= ip_register[execution_context];
-      fir_register[execution_priority] <= instruction_specific
+      fault_context <= target_context;
+      fault_priority <= target_priority;
+      fip_register[target_context] <= ip_register[target_context];
+      fir_register[target_priority] <= instruction_specific
           ? mdp_instruction_pair(17'b0, instruction_register)
           : mdp_word(MDP_TAG_SYM, 32'b0);
-      fop0_register[execution_priority] <= saved_operand0;
-      fop1_register[execution_priority] <= saved_operand1;
+      fop0_register[target_priority] <= saved_operand0;
+      fop1_register[target_priority] <= saved_operand1;
+      operand0_loaded <= 1'b0;
       state <= CORE_VECTOR;
     end
+  endtask
+
+  task automatic begin_exec_fault(
+      input mdp_fault_t requested_fault,
+      input mdp_word_t saved_operand0,
+      input mdp_word_t saved_operand1
+  );
+    begin_fault(execution_context, execution_priority, instruction_word_offset,
+                requested_fault, 1'b1, saved_operand0, saved_operand1);
   endtask
 
   assign current_context = background_flag ? CONTEXT_BACKGROUND
@@ -343,7 +390,9 @@ module j_mdp_core (
   assign debug_r0 = data_register[current_context][0];
   // IP advances during fetch, before execution retires. Expose the next
   // fetch boundary so debugger breakpoints never stop an in-flight opcode.
-  assign debug_fetch = state == CORE_FETCH && memory_request_valid;
+  assign debug_fetch = (state == CORE_FETCH && memory_request_valid)
+                     || (state == CORE_FETCH_REQ);
+  assign exec_checked = !ip_register[execution_context][31];
   for (genvar debug_index = 0; debug_index < 4; debug_index++) begin : gen_debug
     assign debug_registers[debug_index] = data_register[current_context][debug_index];
     assign debug_registers[debug_index + 4] = address_register[current_context][debug_index];
@@ -470,8 +519,7 @@ module j_mdp_core (
       op0_is_memory = 1'b0;
       op0_is_destination_memory = 1'b0;
       op0_decode_fault = 1'b0;
-      op0_kind = operand0_destination_kind;
-      op0_register_number = operand0_address_register;
+      op0_kind = DEST_MEMORY;
       op0_address = operand0_memory_address;
     end
   end
@@ -514,6 +562,12 @@ module j_mdp_core (
     end
   end
 
+  assign fetch_can_issue = run_enable && !catastrophe
+      && !dispatch_needed && !fetch_address_fault
+      && !(external_interrupt && !interrupt_flag && !current_fault_mode)
+      && !(queue_full[priority_flag] && !interrupt_flag
+           && !current_fault_mode && !background_flag);
+
   always_comb begin
     memory_request_valid = 1'b0;
     memory_request_write = 1'b0;
@@ -521,13 +575,14 @@ module j_mdp_core (
     memory_request_wdata = '0;
     unique case (state)
       CORE_FETCH: begin
-        if (run_enable && !dispatch_needed && !fetch_address_fault
-            && !(external_interrupt && !interrupt_flag && !current_fault_mode)
-            && !(queue_full[priority_flag] && !interrupt_flag
-                 && !current_fault_mode && !background_flag)) begin
+        if (fetch_can_issue) begin
           memory_request_valid = 1'b1;
           memory_request_address = fetch_physical_address;
         end
+      end
+      CORE_FETCH_REQ: begin
+        memory_request_valid = 1'b1;
+        memory_request_address = fetch_request_address;
       end
       CORE_OP0_READ: begin
         memory_request_valid = 1'b1;
@@ -586,19 +641,24 @@ module j_mdp_core (
     send_word0 = operand0_register;
     send_word1 = rs_value;
     if (state == CORE_EXECUTE
-        && (opcode == MDP_OP_SEND || opcode == MDP_OP_SENDE
-            || opcode == MDP_OP_SEND2 || opcode == MDP_OP_SEND2E)
-        && !op0_is_memory && !op0_decode_fault) begin
+        && is_send_opcode(opcode)
+        && !op0_is_memory && !op0_decode_fault
+        && !(exec_checked && mdp_tag(op0_value) == MDP_TAG_CFUT)) begin
       send_valid = 1'b1;
       send_word0 = op0_value;
-    end else if (state == CORE_OP0_READ_WAIT
-                 && memory_response_valid
-                 && (opcode == MDP_OP_SEND || opcode == MDP_OP_SENDE
-                     || opcode == MDP_OP_SEND2 || opcode == MDP_OP_SEND2E)) begin
-      send_valid = 1'b1;
-      send_word0 = memory_response_rdata;
     end
   end
+
+`ifndef SYNTHESIS
+  property stable_memory_request_while_stalled;
+    @(posedge clk) disable iff (reset)
+      memory_request_valid && !memory_request_ready |=>
+          memory_request_valid
+          && $stable({memory_request_write, memory_request_address,
+                      memory_request_wdata});
+  endproperty
+  assert property (stable_memory_request_while_stalled);
+`endif
 
   always_ff @(posedge clk) begin : core_sequential
     if (reset) begin
@@ -616,10 +676,9 @@ module j_mdp_core (
       execution_priority <= 1'b0;
       execution_background <= 1'b1;
       instruction_word_offset <= '0;
+      fetch_request_address <= '0;
       operand0_register <= '0;
       operand0_loaded <= 1'b0;
-      operand0_address_register <= '0;
-      operand0_destination_kind <= DEST_NONE;
       operand0_memory_address <= '0;
       pending_fault <= MDP_FAULT_CATASTROPHE;
       fault_context <= CONTEXT_BACKGROUND[1:0];
@@ -669,26 +728,46 @@ module j_mdp_core (
       queue_register_write <= 1'b0;
       unique case (state)
         CORE_FETCH: begin
-          if (run_enable) begin
+          if (run_enable && !catastrophe) begin
             execution_context <= current_context;
             execution_priority <= priority_flag;
             execution_background <= background_flag;
             if (external_interrupt && !interrupt_flag && !current_fault_mode) begin
               instruction_register <= '0;
-              begin_fault(MDP_FAULT_INTERRUPT, 1'b0, '0, '0);
+              begin_fault(current_context, priority_flag, current_ip[29:10],
+                          MDP_FAULT_INTERRUPT, 1'b0,
+                          mdp_word(MDP_TAG_SYM, 32'b0),
+                          mdp_word(MDP_TAG_SYM, 32'b0));
             end else if (queue_full[priority_flag] && !interrupt_flag
                          && !current_fault_mode && !background_flag) begin
               instruction_register <= '0;
-              begin_fault(MDP_FAULT_QUEUE, 1'b0, '0, '0);
+              begin_fault(current_context, priority_flag, current_ip[29:10],
+                          MDP_FAULT_QUEUE, 1'b0,
+                          mdp_word(MDP_TAG_SYM, 32'b0),
+                          mdp_word(MDP_TAG_SYM, 32'b0));
             end else if (dispatch_needed) begin
               dispatch_priority <= dispatch_choice;
               state <= CORE_DISPATCH;
             end else if (fetch_address_fault) begin
               instruction_register <= '0;
-              begin_fault(fetch_fault_number, 1'b0, '0, '0);
-            end else if (memory_request_valid && memory_request_ready) begin
-              state <= CORE_FETCH_WAIT;
+              begin_fault(current_context, priority_flag, current_ip[29:10],
+                          fetch_fault_number, 1'b0,
+                          mdp_word(MDP_TAG_SYM, 32'b0),
+                          mdp_word(MDP_TAG_SYM, 32'b0));
+            end else if (memory_request_valid) begin
+              if (memory_request_ready) begin
+                state <= CORE_FETCH_WAIT;
+              end else begin
+                fetch_request_address <= fetch_physical_address;
+                state <= CORE_FETCH_REQ;
+              end
             end
+          end
+        end
+
+        CORE_FETCH_REQ: begin
+          if (memory_request_valid && memory_request_ready) begin
+            state <= CORE_FETCH_WAIT;
           end
         end
 
@@ -696,7 +775,10 @@ module j_mdp_core (
           if (memory_response_valid) begin
             if (memory_response_dram_error) begin
               instruction_register <= '0;
-              begin_fault(MDP_FAULT_DRAMERR, 1'b0, '0, '0);
+              begin_fault(current_context, priority_flag, current_ip[29:10],
+                          MDP_FAULT_DRAMERR, 1'b0,
+                          mdp_word(MDP_TAG_SYM, 32'b0),
+                          mdp_word(MDP_TAG_SYM, 32'b0));
             end else if (!mdp_is_instruction_word(memory_response_rdata)) begin
               data_register[current_context][0] <= memory_response_rdata;
               ip_register[current_context][29:10] <= current_ip[29:10] + 1'b1;
@@ -726,7 +808,7 @@ module j_mdp_core (
           logic carry_out;
           logic operation_complete;
           logic branch_taken;
-          checked = !ip_register[execution_context][31];
+          checked = exec_checked;
           left_data = rs_value[31:0];
           right_data = op0_value[31:0];
           arithmetic_result = '0;
@@ -736,13 +818,11 @@ module j_mdp_core (
           branch_taken = 1'b0;
 
           if (op0_decode_fault) begin
-            begin_fault(op0_decode_fault_number, 1'b1, op0_value, rs_value);
+            begin_exec_fault(op0_decode_fault_number, op0_value, rs_value);
             operation_complete = 1'b0;
           end else if (op0_is_memory && opcode != MDP_OP_WRITE
                        && opcode != MDP_OP_XLATE && opcode != MDP_OP_PROBE) begin
             operand0_memory_address <= op0_address;
-            operand0_destination_kind <= op0_kind;
-            operand0_address_register <= op0_register_number;
             mar_register <= op0_address;
             state <= CORE_OP0_READ;
             operation_complete = 1'b0;
@@ -751,7 +831,7 @@ module j_mdp_core (
               MDP_OP_NOP: begin end
               MDP_OP_READ: begin
                 if (checked && mdp_tag(op0_value) == MDP_TAG_CFUT) begin
-                  begin_fault(MDP_FAULT_CFUT, 1'b1, op0_value, rs_value);
+                  begin_exec_fault(MDP_FAULT_CFUT, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else begin
                   data_register[execution_context][op2] <= op0_value;
@@ -759,7 +839,7 @@ module j_mdp_core (
               end
               MDP_OP_WRITE: begin
                 if (!op0_is_destination_memory) begin
-                  begin_fault(MDP_FAULT_ILGINST, 1'b1, op0_value, rs_value);
+                  begin_exec_fault(MDP_FAULT_ILGINST, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else begin
                   result_destination_kind <= DEST_MEMORY;
@@ -809,18 +889,18 @@ module j_mdp_core (
                   5'h1c: register_value = mdp_bool(ip_register[selected_context][31]);
                   5'h1d: register_value = mdp_bool(queue_addressing[execution_priority ^ op0[5]]);
                   default: begin
-                    begin_fault(MDP_FAULT_ILGINST, 1'b1, register_value, rs_value);
+                    begin_exec_fault(MDP_FAULT_ILGINST, register_value, rs_value);
                     operation_complete = 1'b0;
                   end
                 endcase
                 if (operation_complete) begin
                   if (checked && mdp_tag(register_value) == MDP_TAG_CFUT) begin
-                    begin_fault(MDP_FAULT_CFUT, 1'b1, register_value, rs_value);
+                    begin_exec_fault(MDP_FAULT_CFUT, register_value, rs_value);
                     operation_complete = 1'b0;
                   end else if (opcode == MDP_OP_LDIPR) begin
                     if (checked && mdp_tag(register_value) != MDP_TAG_IP) begin
-                      begin_fault(type_fault_for(register_value), 1'b1,
-                                  register_value, rs_value);
+                      begin_exec_fault(type_fault_for(register_value),
+                                       register_value, rs_value);
                       operation_complete = 1'b0;
                     end else begin
                       ip_register[execution_context] <= register_value;
@@ -839,11 +919,11 @@ module j_mdp_core (
                 selected_queue_priority = execution_priority ^ op0[5];
                 if (checked && selected_register >= 5'h04 && selected_register <= 5'h07
                     && mdp_tag(rs_value) != MDP_TAG_ADDR) begin
-                  begin_fault(type_fault_for(rs_value), 1'b1, op0_value, rs_value);
+                  begin_exec_fault(type_fault_for(rs_value), op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else if (checked && selected_register == 5'h12
                              && mdp_tag(rs_value) != MDP_TAG_IP) begin
-                  begin_fault(type_fault_for(rs_value), 1'b1, op0_value, rs_value);
+                  begin_exec_fault(type_fault_for(rs_value), op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else begin
                   unique case (selected_register)
@@ -871,7 +951,7 @@ module j_mdp_core (
                     5'h13: tbm_register <= rs_value;
                     5'h14: nnr_register <= rs_value[31:0];
                     5'h15: begin
-                      begin_fault(MDP_FAULT_ILGINST, 1'b1, op0_value, rs_value);
+                      begin_exec_fault(MDP_FAULT_ILGINST, op0_value, rs_value);
                       operation_complete = 1'b0;
                     end
                     5'h18: priority_flag <= rs_value[0];
@@ -881,7 +961,7 @@ module j_mdp_core (
                     5'h1c: ip_register[selected_context][31] <= rs_value[0];
                     5'h1d: queue_addressing[selected_queue_priority] <= rs_value[0];
                     default: begin
-                      begin_fault(MDP_FAULT_ILGINST, 1'b1, op0_value, rs_value);
+                      begin_exec_fault(MDP_FAULT_ILGINST, op0_value, rs_value);
                       operation_complete = 1'b0;
                     end
                   endcase
@@ -889,30 +969,30 @@ module j_mdp_core (
               end
               MDP_OP_RTAG: begin
                 if (checked && mdp_tag(op0_value) == MDP_TAG_CFUT) begin
-                  begin_fault(MDP_FAULT_CFUT, 1'b1, op0_value, rs_value);
+                  begin_exec_fault(MDP_FAULT_CFUT, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else data_register[execution_context][op2]
                     <= mdp_int({28'b0, mdp_tag(op0_value)});
               end
               MDP_OP_WTAG: begin
                 if (checked && mdp_tag(op0_value) != MDP_TAG_INT) begin
-                  begin_fault(type_fault_for(op0_value), 1'b1, op0_value, rs_value);
+                  begin_exec_fault(type_fault_for(op0_value), op0_value, rs_value);
                   operation_complete = 1'b0;
-                end else if (op0_value[31:0] > 15) begin
-                  begin_fault(MDP_FAULT_TYPE, 1'b1, op0_value, rs_value);
+                end else if (op0_value[31:0] > 32'd15) begin
+                  begin_exec_fault(MDP_FAULT_TYPE, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else data_register[execution_context][op2]
                     <= mdp_word(op0_value[3:0], rs_value[31:0]);
               end
               MDP_OP_LDIP: begin
                 if (checked && mdp_tag(op0_value) != MDP_TAG_IP) begin
-                  begin_fault(type_fault_for(op0_value), 1'b1, op0_value, rs_value);
+                  begin_exec_fault(type_fault_for(op0_value), op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else ip_register[execution_context] <= op0_value;
               end
               MDP_OP_CHECK: begin
                 if (checked && mdp_tag(op0_value) != MDP_TAG_INT) begin
-                  begin_fault(type_fault_for(op0_value), 1'b1, op0_value, rs_value);
+                  begin_exec_fault(type_fault_for(op0_value), op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else data_register[execution_context][op2]
                     <= mdp_bool(mdp_tag(rs_value) == op0_value[3:0]);
@@ -922,9 +1002,9 @@ module j_mdp_core (
                     ? left_data - right_data : left_data + right_data;
                 if (checked && (mdp_tag(rs_value) != MDP_TAG_INT
                                 || mdp_tag(op0_value) != MDP_TAG_INT)) begin
-                  begin_fault(mdp_tag(rs_value) != MDP_TAG_INT
-                                  ? type_fault_for(rs_value) : type_fault_for(op0_value),
-                              1'b1, op0_value, rs_value);
+                  begin_exec_fault(mdp_tag(rs_value) != MDP_TAG_INT
+                                       ? type_fault_for(rs_value) : type_fault_for(op0_value),
+                                   op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else if (checked && ((opcode != MDP_OP_SUB
                               && signed_add_overflow(left_data[31], right_data[31],
@@ -932,7 +1012,7 @@ module j_mdp_core (
                              || (opcode == MDP_OP_SUB
                               && signed_sub_overflow(left_data[31], right_data[31],
                                                      arithmetic_result[31])))) begin
-                  begin_fault(MDP_FAULT_OVERFLOW, 1'b1, op0_value, rs_value);
+                  begin_exec_fault(MDP_FAULT_OVERFLOW, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else if (opcode == MDP_OP_CARRY) begin
                   data_register[execution_context][op2]
@@ -946,13 +1026,13 @@ module j_mdp_core (
                 multiply_result = $signed(left_data) * $signed(right_data);
                 if (checked && (mdp_tag(rs_value) != MDP_TAG_INT
                                 || mdp_tag(op0_value) != MDP_TAG_INT)) begin
-                  begin_fault(mdp_tag(rs_value) != MDP_TAG_INT
-                                  ? type_fault_for(rs_value) : type_fault_for(op0_value),
-                              1'b1, op0_value, rs_value);
+                  begin_exec_fault(mdp_tag(rs_value) != MDP_TAG_INT
+                                       ? type_fault_for(rs_value) : type_fault_for(op0_value),
+                                   op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else if (checked
                     && multiply_result[63:32] != {32{multiply_result[31]}}) begin
-                  begin_fault(MDP_FAULT_OVERFLOW, 1'b1, op0_value, rs_value);
+                  begin_exec_fault(MDP_FAULT_OVERFLOW, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else data_register[execution_context][op2] <= mdp_word(
                     checked ? MDP_TAG_INT : mdp_tag(rs_value),
@@ -960,22 +1040,20 @@ module j_mdp_core (
                                          : multiply_result[63:32]);
               end
               MDP_OP_ASH, MDP_OP_LSH: begin
+                logic is_arithmetic;
                 logic [31:0] shifted;
-                shifted = opcode == MDP_OP_ASH
-                    ? arithmetic_shift(left_data, $signed(right_data))
-                    : logical_shift(left_data, $signed(right_data));
+                is_arithmetic = opcode == MDP_OP_ASH;
+                shifted = execute_shift(left_data, $signed(right_data), is_arithmetic);
                 if (checked && (mdp_tag(rs_value) != MDP_TAG_INT
                                 || mdp_tag(op0_value) != MDP_TAG_INT)) begin
-                  begin_fault(mdp_tag(rs_value) != MDP_TAG_INT
-                                  ? type_fault_for(rs_value) : type_fault_for(op0_value),
-                              1'b1, op0_value, rs_value);
+                  begin_exec_fault(mdp_tag(rs_value) != MDP_TAG_INT
+                                       ? type_fault_for(rs_value) : type_fault_for(op0_value),
+                                   op0_value, rs_value);
                   operation_complete = 1'b0;
-                end else if (checked && $signed(right_data) > 0
-                             && ((opcode == MDP_OP_ASH
-                                  && arithmetic_shift(shifted, -$signed(right_data)) != left_data)
-                                 || (opcode == MDP_OP_LSH
-                                  && logical_shift(shifted, -$signed(right_data)) != left_data))) begin
-                  begin_fault(MDP_FAULT_OVERFLOW, 1'b1, op0_value, rs_value);
+                end else if (checked
+                             && shift_left_overflow(left_data, $signed(right_data),
+                                                    is_arithmetic)) begin
+                  begin_exec_fault(MDP_FAULT_OVERFLOW, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else data_register[execution_context][op2] <= mdp_word(
                     checked ? MDP_TAG_INT : mdp_tag(rs_value), shifted);
@@ -983,9 +1061,9 @@ module j_mdp_core (
               MDP_OP_ROT: begin
                 if (checked && (mdp_tag(rs_value) != MDP_TAG_INT
                                 || mdp_tag(op0_value) != MDP_TAG_INT)) begin
-                  begin_fault(mdp_tag(rs_value) != MDP_TAG_INT
-                                  ? type_fault_for(rs_value) : type_fault_for(op0_value),
-                              1'b1, op0_value, rs_value);
+                  begin_exec_fault(mdp_tag(rs_value) != MDP_TAG_INT
+                                       ? type_fault_for(rs_value) : type_fault_for(op0_value),
+                                   op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else data_register[execution_context][op2] <= mdp_word(
                     checked ? MDP_TAG_INT : mdp_tag(rs_value),
@@ -998,13 +1076,13 @@ module j_mdp_core (
                           || (mdp_tag(rs_value) == MDP_TAG_BOOL
                               && mdp_tag(op0_value) == MDP_TAG_BOOL);
                 if (checked && !legal_pair) begin
-                  begin_fault(mdp_tag(rs_value) != MDP_TAG_INT
-                              && mdp_tag(rs_value) != MDP_TAG_BOOL
-                                  ? type_fault_for(rs_value)
-                                  : (mdp_tag(op0_value) != MDP_TAG_INT
-                                     && mdp_tag(op0_value) != MDP_TAG_BOOL)
-                                    ? type_fault_for(op0_value) : MDP_FAULT_TYPE,
-                              1'b1, op0_value, rs_value);
+                  begin_exec_fault(mdp_tag(rs_value) != MDP_TAG_INT
+                                   && mdp_tag(rs_value) != MDP_TAG_BOOL
+                                       ? type_fault_for(rs_value)
+                                       : (mdp_tag(op0_value) != MDP_TAG_INT
+                                          && mdp_tag(op0_value) != MDP_TAG_BOOL)
+                                         ? type_fault_for(op0_value) : MDP_FAULT_TYPE,
+                                   op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else begin
                   unique case (opcode)
@@ -1018,7 +1096,7 @@ module j_mdp_core (
               end
               MDP_OP_FFB: begin
                 if (checked && mdp_tag(op0_value) != MDP_TAG_INT) begin
-                  begin_fault(type_fault_for(op0_value), 1'b1, op0_value, rs_value);
+                  begin_exec_fault(type_fault_for(op0_value), op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else data_register[execution_context][op2]
                     <= mdp_int(find_first_bit(op0_value[31:0]));
@@ -1026,7 +1104,7 @@ module j_mdp_core (
               MDP_OP_NOT: begin
                 if (checked && mdp_tag(op0_value) != MDP_TAG_INT
                             && mdp_tag(op0_value) != MDP_TAG_BOOL) begin
-                  begin_fault(type_fault_for(op0_value), 1'b1, op0_value, rs_value);
+                  begin_exec_fault(type_fault_for(op0_value), op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else if (mdp_tag(op0_value) == MDP_TAG_BOOL) begin
                   data_register[execution_context][op2]
@@ -1037,10 +1115,10 @@ module j_mdp_core (
               end
               MDP_OP_NEG: begin
                 if (checked && mdp_tag(op0_value) != MDP_TAG_INT) begin
-                  begin_fault(type_fault_for(op0_value), 1'b1, op0_value, rs_value);
+                  begin_exec_fault(type_fault_for(op0_value), op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else if (checked && op0_value[31:0] == 32'h8000_0000) begin
-                  begin_fault(MDP_FAULT_OVERFLOW, 1'b1, op0_value, rs_value);
+                  begin_exec_fault(MDP_FAULT_OVERFLOW, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else data_register[execution_context][op2] <= mdp_word(
                     checked ? MDP_TAG_INT : mdp_tag(op0_value), -op0_value[31:0]);
@@ -1052,10 +1130,10 @@ module j_mdp_core (
                     && (mdp_tag(rs_value) == MDP_TAG_INT
                         || mdp_tag(rs_value) == MDP_TAG_BOOL);
                 if (checked && !legal_pair) begin
-                  begin_fault(type_fault_for(
+                  begin_exec_fault(type_fault_for(
                       mdp_tag(rs_value) != MDP_TAG_INT
                       && mdp_tag(rs_value) != MDP_TAG_BOOL ? rs_value : op0_value),
-                      1'b1, op0_value, rs_value);
+                      op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else begin
                   unique case (opcode)
@@ -1068,14 +1146,16 @@ module j_mdp_core (
                 end
               end
               MDP_OP_EQUAL, MDP_OP_NEQUAL: begin
+                logic rs_legal_tag;
                 logic legal_pair;
                 logic comparison;
-                legal_pair = mdp_tag(rs_value) == mdp_tag(op0_value)
-                    && (mdp_tag(rs_value) == MDP_TAG_INT
-                        || mdp_tag(rs_value) == MDP_TAG_BOOL
-                        || mdp_tag(rs_value) == MDP_TAG_SYM);
+                rs_legal_tag = (mdp_tag(rs_value) == MDP_TAG_INT)
+                    || (mdp_tag(rs_value) == MDP_TAG_BOOL)
+                    || (mdp_tag(rs_value) == MDP_TAG_SYM);
+                legal_pair = rs_legal_tag && (mdp_tag(rs_value) == mdp_tag(op0_value));
                 if (checked && !legal_pair) begin
-                  begin_fault(type_fault_for(rs_value), 1'b1, op0_value, rs_value);
+                  begin_exec_fault(type_fault_for(rs_legal_tag ? op0_value : rs_value),
+                                   op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else begin
                   comparison = left_data == right_data;
@@ -1088,10 +1168,10 @@ module j_mdp_core (
                                 || mdp_tag(rs_value) == MDP_TAG_FUT
                                 || mdp_tag(op0_value) == MDP_TAG_CFUT
                                 || mdp_tag(op0_value) == MDP_TAG_FUT)) begin
-                  begin_fault((mdp_tag(rs_value) == MDP_TAG_CFUT
-                               || mdp_tag(op0_value) == MDP_TAG_CFUT)
-                                  ? MDP_FAULT_CFUT : MDP_FAULT_FUT,
-                              1'b1, op0_value, rs_value);
+                  begin_exec_fault((mdp_tag(rs_value) == MDP_TAG_CFUT
+                                    || mdp_tag(op0_value) == MDP_TAG_CFUT)
+                                       ? MDP_FAULT_CFUT : MDP_FAULT_FUT,
+                                   op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else data_register[execution_context][op2] <= mdp_bool(
                     opcode == MDP_OP_EQ ? rs_value == op0_value
@@ -1100,10 +1180,10 @@ module j_mdp_core (
               MDP_OP_XLATE, MDP_OP_PROBE: begin
                 if (op0_kind != DEST_DATA_REGISTER
                     && op0_kind != DEST_ADDRESS_REGISTER) begin
-                  begin_fault(MDP_FAULT_ILGINST, 1'b1, op0_value, rs_value);
+                  begin_exec_fault(MDP_FAULT_ILGINST, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else if (checked && mdp_tag(rs_value) == MDP_TAG_CFUT) begin
-                  begin_fault(MDP_FAULT_CFUT, 1'b1, op0_value, rs_value);
+                  begin_exec_fault(MDP_FAULT_CFUT, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else begin
                   table_key <= rs_value;
@@ -1120,7 +1200,7 @@ module j_mdp_core (
               end
               MDP_OP_ENTER: begin
                 if (checked && mdp_tag(op0_value) == MDP_TAG_CFUT) begin
-                  begin_fault(MDP_FAULT_CFUT, 1'b1, op0_value, rs_value);
+                  begin_exec_fault(MDP_FAULT_CFUT, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else begin
                   table_key <= op0_value;
@@ -1152,7 +1232,7 @@ module j_mdp_core (
               end
               MDP_OP_CALL: begin
                 if (checked && mdp_tag(op0_value) != MDP_TAG_INT) begin
-                  begin_fault(type_fault_for(op0_value), 1'b1, op0_value, rs_value);
+                  begin_exec_fault(type_fault_for(op0_value), op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else begin
                   operand0_register <= op0_value;
@@ -1162,10 +1242,10 @@ module j_mdp_core (
               end
               MDP_OP_SEND, MDP_OP_SENDE, MDP_OP_SEND2, MDP_OP_SEND2E: begin
                 if (checked && mdp_tag(op0_value) == MDP_TAG_CFUT) begin
-                  begin_fault(MDP_FAULT_CFUT, 1'b1, op0_value, rs_value);
+                  begin_exec_fault(MDP_FAULT_CFUT, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else if (!send_ready) begin
-                  begin_fault(MDP_FAULT_SEND, 1'b1, op0_value, rs_value);
+                  begin_exec_fault(MDP_FAULT_SEND, op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else begin
                   interrupt_flag <= !(opcode == MDP_OP_SENDE
@@ -1175,7 +1255,7 @@ module j_mdp_core (
               MDP_OP_BR, MDP_OP_BNIL, MDP_OP_BNNIL,
               MDP_OP_BF, MDP_OP_BT, MDP_OP_BZ, MDP_OP_BNZ: begin
                 if (checked && mdp_tag(op0_value) != MDP_TAG_INT) begin
-                  begin_fault(type_fault_for(op0_value), 1'b1, op0_value, rs_value);
+                  begin_exec_fault(type_fault_for(op0_value), op0_value, rs_value);
                   operation_complete = 1'b0;
                 end else begin
                   unique case (opcode)
@@ -1184,21 +1264,21 @@ module j_mdp_core (
                     MDP_OP_BNNIL: branch_taken = rs_value != mdp_word(MDP_TAG_SYM, 32'b0);
                     MDP_OP_BF: branch_taken = !rs_value[0];
                     MDP_OP_BT: branch_taken = rs_value[0];
-                    MDP_OP_BZ: branch_taken = rs_value[31:0] == 0;
-                    default: branch_taken = rs_value[31:0] != 0;
+                    MDP_OP_BZ: branch_taken = rs_value[31:0] == 32'b0;
+                    default: branch_taken = rs_value[31:0] != 32'b0;
                   endcase
                   if (checked && opcode >= MDP_OP_BF && opcode <= MDP_OP_BT
                               && mdp_tag(rs_value) != MDP_TAG_BOOL) begin
-                    begin_fault(type_fault_for(rs_value), 1'b1, op0_value, rs_value);
+                    begin_exec_fault(type_fault_for(rs_value), op0_value, rs_value);
                     operation_complete = 1'b0;
                   end else if (checked && opcode >= MDP_OP_BZ
                                       && mdp_tag(rs_value) != MDP_TAG_INT) begin
-                    begin_fault(type_fault_for(rs_value), 1'b1, op0_value, rs_value);
+                    begin_exec_fault(type_fault_for(rs_value), op0_value, rs_value);
                     operation_complete = 1'b0;
                   end else if (checked && (opcode == MDP_OP_BNIL || opcode == MDP_OP_BNNIL)
                                       && (mdp_tag(rs_value) == MDP_TAG_CFUT
                                           || mdp_tag(rs_value) == MDP_TAG_FUT)) begin
-                    begin_fault(type_fault_for(rs_value), 1'b1, op0_value, rs_value);
+                    begin_exec_fault(type_fault_for(rs_value), op0_value, rs_value);
                     operation_complete = 1'b0;
                   end else if (branch_taken) begin
                     ip_register[execution_context] <= next_word_ip(
@@ -1211,7 +1291,7 @@ module j_mdp_core (
                 end
               end
               default: begin
-                begin_fault(MDP_FAULT_ILGINST, 1'b1, op0_value, rs_value);
+                begin_exec_fault(MDP_FAULT_ILGINST, op0_value, rs_value);
                 operation_complete = 1'b0;
               end
             endcase
@@ -1231,7 +1311,7 @@ module j_mdp_core (
           if (memory_response_valid) begin
             operand0_register <= memory_response_rdata;
             if (memory_response_dram_error) begin
-              begin_fault(MDP_FAULT_DRAMERR, 1'b1, memory_response_rdata, rs_value);
+              begin_exec_fault(MDP_FAULT_DRAMERR, memory_response_rdata, rs_value);
             end else begin
               operand0_loaded <= 1'b1;
               state <= CORE_EXECUTE;
@@ -1277,10 +1357,10 @@ module j_mdp_core (
         CORE_CALL_WAIT: begin
           if (memory_response_valid) begin
             if (memory_response_dram_error) begin
-              begin_fault(MDP_FAULT_DRAMERR, 1'b1, operand0_register, rs_value);
+              begin_exec_fault(MDP_FAULT_DRAMERR, operand0_register, rs_value);
             end else if (mdp_tag(memory_response_rdata) != MDP_TAG_IP) begin
-              begin_fault(type_fault_for(memory_response_rdata), 1'b1,
-                          operand0_register, rs_value);
+              begin_exec_fault(type_fault_for(memory_response_rdata),
+                               operand0_register, rs_value);
             end else begin
               fip_register[execution_context] <= ip_register[execution_context];
               ip_register[execution_context] <= memory_response_rdata;
@@ -1296,38 +1376,42 @@ module j_mdp_core (
 
         CORE_DISPATCH_WAIT: begin
           if (memory_response_valid) begin
-            execution_context <= {1'b0, dispatch_priority};
+            logic [1:0] dispatch_context;
+            dispatch_context = {1'b0, dispatch_priority};
+            execution_context <= dispatch_context;
             execution_priority <= dispatch_priority;
             execution_background <= 1'b0;
             if (memory_response_dram_error) begin
-              pending_fault <= MDP_FAULT_DRAMERR;
-              last_fault <= MDP_FAULT_DRAMERR;
-              fault_context <= {1'b0, dispatch_priority};
-              fault_priority <= dispatch_priority;
-              fir_register[dispatch_priority] <= mdp_word(MDP_TAG_SYM, 32'b0);
-              state <= CORE_VECTOR;
+              instruction_register <= '0;
+              begin_fault(dispatch_context, dispatch_priority,
+                          ip_register[dispatch_context][29:10],
+                          MDP_FAULT_DRAMERR, 1'b0,
+                          mdp_word(MDP_TAG_SYM, 32'b0),
+                          mdp_word(MDP_TAG_SYM, 32'b0));
             end else if (mdp_tag(memory_response_rdata) != MDP_TAG_MSG
-                         || memory_response_rdata[9:0] == 0) begin
-              pending_fault <= MDP_FAULT_MSG;
-              last_fault <= MDP_FAULT_MSG;
-              fault_context <= {1'b0, dispatch_priority};
-              fault_priority <= dispatch_priority;
-              fir_register[dispatch_priority] <= mdp_word(MDP_TAG_SYM, 32'b0);
-              state <= CORE_VECTOR;
+                         || memory_response_rdata[9:0] == 10'b0) begin
+              instruction_register <= '0;
+              begin_fault(dispatch_context, dispatch_priority,
+                          ip_register[dispatch_context][29:10],
+                          MDP_FAULT_MSG, 1'b0,
+                          mdp_word(MDP_TAG_SYM, 32'b0),
+                          mdp_word(MDP_TAG_SYM, 32'b0));
             end else begin
 `ifdef J_MACHINE_NETWORK_TRACE
+`ifndef SYNTHESIS
               jmc_trace_endpoint(int'(node_number), 8, int'(dispatch_priority),
                   int'(qhl[dispatch_priority][29:10]), 64'(memory_response_rdata), 0,
                   int'(memory_response_rdata[29:10]));
+`endif
 `endif
               priority_flag <= dispatch_priority;
               background_flag <= 1'b0;
               active_message[dispatch_priority] <= 1'b1;
               queue_addressing[dispatch_priority] <= 1'b1;
-              address_register[{1'b0, dispatch_priority}][3] <= mdp_addr(
+              address_register[dispatch_context][3] <= mdp_addr(
                   1'b0, 1'b0, qhl[dispatch_priority][29:10],
                   memory_response_rdata[9:0]);
-              ip_register[{1'b0, dispatch_priority}] <= mdp_ip(
+              ip_register[dispatch_context] <= mdp_ip(
                   memory_response_rdata[31], memory_response_rdata[30],
                   memory_response_rdata[29:10], 1'b0, 1'b1);
               state <= CORE_FETCH;
@@ -1342,7 +1426,7 @@ module j_mdp_core (
         CORE_TABLE_READ_WAIT: begin
           if (memory_response_valid) begin
             if (memory_response_dram_error) begin
-              begin_fault(MDP_FAULT_DRAMERR, 1'b1, op0_value, rs_value);
+              begin_exec_fault(MDP_FAULT_DRAMERR, op0_value, rs_value);
             end else begin
               table_row[table_word_index] <= memory_response_rdata;
               if (table_word_index == 2'd3) begin
@@ -1363,10 +1447,8 @@ module j_mdp_core (
           end else if (opcode == MDP_OP_XLATE
                        && (!table_hit_comb
                            || table_result_comb == mdp_word(MDP_TAG_SYM, 32'b0))) begin
-            begin_fault(MDP_FAULT_XLATE, 1'b1, op0_value, rs_value);
+            begin_exec_fault(MDP_FAULT_XLATE, op0_value, rs_value);
           end else begin
-            result_word <= table_hit_comb
-                ? table_result_comb : mdp_word(MDP_TAG_SYM, 32'b0);
             if (result_destination_kind == DEST_DATA_REGISTER) begin
               data_register[execution_context][result_destination_register]
                   <= table_hit_comb
@@ -1398,7 +1480,7 @@ module j_mdp_core (
         CORE_SUSPEND: begin
           if (suspend_ready) begin
             if (suspend_early) begin
-              begin_fault(MDP_FAULT_EARLY, 1'b1, op0_value, rs_value);
+              begin_exec_fault(MDP_FAULT_EARLY, op0_value, rs_value);
             end else begin
               active_message[execution_priority] <= 1'b0;
               queue_addressing[execution_priority] <= 1'b0;

@@ -20,8 +20,13 @@ module mdp_network_output #(
 );
   import j_machine_pkg::*;
 
-  localparam int PTR_WIDTH = (FIFO_WORDS <= 2) ? 1 : $clog2(FIFO_WORDS);
+  if (FIFO_WORDS < 2 || (FIFO_WORDS & (FIFO_WORDS - 1)) != 0) begin : gen_fifo_words_check
+    $error("mdp_network_output: FIFO_WORDS (%0d) must be a power of 2 >= 2", FIFO_WORDS);
+  end
+
+  localparam int PTR_WIDTH = $clog2(FIFO_WORDS);
   localparam int COUNT_WIDTH = $clog2(FIFO_WORDS + 1);
+  localparam int LAUNCH_THRESHOLD = FIFO_WORDS / 2;
 
   typedef enum logic [2:0] {
     TX_IDLE,
@@ -45,7 +50,6 @@ module mdp_network_output #(
   logic [15:0] building_destination;
   logic building_priority;
   logic building_first_payload;
-  logic [3:0] building_words;
 
   tx_state_t tx_state;
   logic tx_priority;
@@ -54,7 +58,7 @@ module mdp_network_output #(
   logic tx_word_tail;
   logic continuing_message;
   logic launchable;
-  logic [3:0] words_before_tail;
+  logic [COUNT_WIDTH-1:0] words_before_tail;
   logic handshake;
   logic [COUNT_WIDTH-1:0] free_words;
 
@@ -73,25 +77,29 @@ module mdp_network_output #(
   assign destination_z = tx_destination[15:10];
 
   always_comb begin
-    int needed_words;
-    needed_words = send_two ? 2 : 1;
+    logic [COUNT_WIDTH-1:0] needed_words;
+    logic illegal_empty_send;
+    needed_words = send_two ? COUNT_WIDTH'(2) : COUNT_WIDTH'(1);
     if (!building_message) begin
-      needed_words = needed_words - 1; // The routing word is not delivered.
+      needed_words = needed_words - COUNT_WIDTH'(1); // The routing word is not delivered.
     end
+    illegal_empty_send = !building_message && send_end && !send_two;
     free_words = COUNT_WIDTH'(FIFO_WORDS) - fifo_count;
-    send_ready = (COUNT_WIDTH'(needed_words) <= free_words);
+    send_ready = !illegal_empty_send && (needed_words <= free_words);
 
     launchable = 1'b0;
     words_before_tail = '0;
     for (int offset = 0; offset < FIFO_WORDS; offset++) begin
-      if (offset < fifo_count && !launchable) begin
-        words_before_tail = words_before_tail + 1'b1;
-        if (fifo_tail[(int'(read_pointer) + offset) % FIFO_WORDS]) begin
+      logic [PTR_WIDTH-1:0] scan_index;
+      scan_index = read_pointer + PTR_WIDTH'(offset);
+      if (COUNT_WIDTH'(offset) < fifo_count && !launchable) begin
+        words_before_tail = words_before_tail + COUNT_WIDTH'(1);
+        if (fifo_tail[scan_index]) begin
           launchable = 1'b1;
         end
       end
     end
-    if (words_before_tail >= 4) begin
+    if (words_before_tail >= COUNT_WIDTH'(LAUNCH_THRESHOLD)) begin
       launchable = 1'b1;
     end
 
@@ -133,7 +141,6 @@ module mdp_network_output #(
       building_destination <= '0;
       building_priority <= 1'b0;
       building_first_payload <= 1'b0;
-      building_words <= '0;
       tx_state <= TX_IDLE;
       tx_priority <= 1'b0;
       tx_destination <= '0;
@@ -141,21 +148,19 @@ module mdp_network_output #(
       tx_word_tail <= 1'b0;
       continuing_message <= 1'b0;
     end else begin
-      int pushes;
+      logic [COUNT_WIDTH-1:0] pushes;
       logic [PTR_WIDTH-1:0] push_pointer;
       logic local_building;
       logic [15:0] local_destination;
       logic local_priority;
       logic local_first;
-      logic [3:0] local_words;
 
-      pushes = 0;
+      pushes = '0;
       push_pointer = write_pointer;
       local_building = building_message;
       local_destination = building_destination;
       local_priority = building_priority;
       local_first = building_first_payload;
-      local_words = building_words;
 
       if (send_valid && send_ready) begin
         for (int item = 0; item < 2; item++) begin
@@ -167,23 +172,22 @@ module mdp_network_output #(
               local_priority = send_priority;
               local_building = 1'b1;
               local_first = 1'b1;
-              local_words = '0;
+`ifndef SYNTHESIS
               // A routing word alone may not terminate an MDP message.
               assert (!(send_end && !send_two))
                 else $error("SENDE used as a routing word without a message header");
+`endif
             end else begin
               fifo_word[push_pointer] <= offered_word;
               fifo_tail[push_pointer] <= send_end && (item == (send_two ? 1 : 0));
               fifo_head[push_pointer] <= local_first;
               fifo_priority[push_pointer] <= local_priority;
               fifo_destination[push_pointer] <= local_destination;
-              push_pointer = push_pointer + 1'b1;
-              pushes = pushes + 1;
+              push_pointer = push_pointer + PTR_WIDTH'(1);
+              pushes = pushes + COUNT_WIDTH'(1);
               local_first = 1'b0;
-              local_words = local_words + 1'b1;
               if (send_end && (item == (send_two ? 1 : 0))) begin
                 local_building = 1'b0;
-                local_words = '0;
               end
             end
           end
@@ -194,18 +198,17 @@ module mdp_network_output #(
       building_destination <= local_destination;
       building_priority <= local_priority;
       building_first_payload <= local_first;
-      building_words <= local_words;
-      if (pushes != 0) begin
+      if (pushes != '0) begin
         write_pointer <= push_pointer;
       end
 
       unique case (tx_state)
         TX_IDLE: begin
-          if (fifo_count != 0 && continuing_message) begin
+          if (fifo_count != '0 && continuing_message) begin
             tx_word <= fifo_word[read_pointer];
             tx_word_tail <= fifo_tail[read_pointer];
             tx_state <= TX_WORD_HIGH;
-          end else if (fifo_count != 0 && fifo_head[read_pointer] && launchable) begin
+          end else if (fifo_count != '0 && fifo_head[read_pointer] && launchable) begin
             tx_priority <= fifo_priority[read_pointer];
             tx_destination <= fifo_destination[read_pointer];
             tx_word <= fifo_word[read_pointer];
@@ -220,13 +223,13 @@ module mdp_network_output #(
         TX_WORD_HIGH: if (handshake) tx_state <= TX_WORD_LOW;
         TX_WORD_LOW: begin
           if (handshake) begin
-            read_pointer <= read_pointer + 1'b1;
+            read_pointer <= read_pointer + PTR_WIDTH'(1);
             if (tx_word_tail) begin
               continuing_message <= 1'b0;
               tx_state <= TX_IDLE;
-            end else if (fifo_count > 1) begin
-              tx_word <= fifo_word[read_pointer + 1'b1];
-              tx_word_tail <= fifo_tail[read_pointer + 1'b1];
+            end else if (fifo_count > COUNT_WIDTH'(1)) begin
+              tx_word <= fifo_word[read_pointer + PTR_WIDTH'(1)];
+              tx_word_tail <= fifo_tail[read_pointer + PTR_WIDTH'(1)];
               tx_state <= TX_WORD_HIGH;
             end else begin
               // A message may have launched when the FIFO became half full.
@@ -238,10 +241,10 @@ module mdp_network_output #(
         default: tx_state <= TX_IDLE;
       endcase
 
-      unique case ({pushes != 0, tx_state == TX_WORD_LOW && handshake})
-        2'b10: fifo_count <= fifo_count + COUNT_WIDTH'(pushes);
-        2'b01: fifo_count <= fifo_count - 1'b1;
-        2'b11: fifo_count <= fifo_count + COUNT_WIDTH'(pushes) - 1'b1;
+      unique case ({pushes != '0, tx_state == TX_WORD_LOW && handshake})
+        2'b10: fifo_count <= fifo_count + pushes;
+        2'b01: fifo_count <= fifo_count - COUNT_WIDTH'(1);
+        2'b11: fifo_count <= fifo_count + pushes - COUNT_WIDTH'(1);
         default: begin end
       endcase
     end

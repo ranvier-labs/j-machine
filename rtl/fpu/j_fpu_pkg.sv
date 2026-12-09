@@ -1,3 +1,6 @@
+`ifndef J_FPU_PKG_SV
+`define J_FPU_PKG_SV
+
 package j_fpu_pkg;
   typedef enum logic {
     J_FPU_BINARY32 = 1'b0,
@@ -37,3 +40,5 @@ package j_fpu_pkg;
   // underflow, inexact}, matching HardFloat's exceptionFlags order.
   typedef logic [4:0] j_fpu_exception_flags_t;
 endpackage
+
+`endif

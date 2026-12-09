@@ -18,6 +18,7 @@ private structure EnumTag where
   pos : Pos
 
 private abbrev IdentifierScope := List (String × IdentifierBinding)
+private abbrev TagScope := List (Option AggregateKind × String × String)
 
 private structure DeclarationSpecifiers where
   storageClass : Option String := none
@@ -33,6 +34,8 @@ private structure ParserState where
   index : Nat := 0
   aggregates : Array Aggregate := #[]
   enumTags : Array EnumTag := #[]
+  tagScopes : List TagScope := [[]]
+  nextScopedTag : Nat := 0
   nextAnonymousEnum : Nat := 0
   staticGlobals : Array Global := #[]
   blockGlobals : Array Global := #[]
@@ -46,6 +49,17 @@ private structure ParserState where
 
 private abbrev ParserM := StateT ParserState (Except CompileError)
 
+private def isCKeyword (name : String) : Bool :=
+  match name with
+  | "auto" | "break" | "case" | "char" | "const" | "continue" | "default"
+  | "do" | "double" | "else" | "enum" | "extern" | "float" | "for" | "goto"
+  | "if" | "inline" | "int" | "long" | "register" | "restrict" | "return"
+  | "short" | "signed" | "sizeof" | "static" | "struct" | "switch"
+  | "typedef" | "union" | "unsigned" | "void" | "volatile" | "while"
+  | "_Alignas" | "_Alignof" | "_Atomic" | "_Bool" | "_Complex" | "_Generic"
+  | "_Imaginary" | "_Noreturn" | "_Static_assert" | "_Thread_local" => true
+  | _ => false
+
 private def current : ParserM Token := do
   let state ← get
   pure <| state.tokens[state.index]?.getD { kind := .eof, pos := default }
@@ -57,7 +71,7 @@ private def advance : ParserM Token := do
 
 private def failAt (pos : Pos) (message : String) : ParserM α := do
   let state ← get
-  throw { file := state.file, pos := pos, message := message }
+  throw { file := effectiveErrorFile state.file pos, pos := pos, message := message }
 
 private def failHere (message : String) : ParserM α := do
   failAt (← current).pos message
@@ -91,7 +105,10 @@ private def expectSymbol (value : String) : ParserM Token := do
 private def expectName : ParserM (String × Pos) := do
   let token ← advance
   match token.kind with
-  | .identifier name => pure (name, token.pos)
+  | .identifier name =>
+      if isCKeyword name then
+        failAt token.pos s!"cannot use keyword '{name}' as an identifier"
+      pure (name, token.pos)
   | _ => failAt token.pos "expected identifier"
 
 private def lookupBindingInScopes? (name : String) : List IdentifierScope →
@@ -112,13 +129,17 @@ private def currentScopeBinding? (name : String) : ParserM (Option IdentifierBin
     | [] => none
 
 private def pushIdentifierScope : ParserM Unit :=
-  modify fun state => { state with identifierScopes := [] :: state.identifierScopes }
+  modify fun state => {
+    state with
+    identifierScopes := [] :: state.identifierScopes
+    tagScopes := [] :: state.tagScopes }
 
 private def popIdentifierScope : ParserM Unit := do
   let state ← get
-  match state.identifierScopes with
-  | _ :: outer@(_ :: _) => set { state with identifierScopes := outer }
-  | _ => failHere "internal parser error: attempted to leave the file scope"
+  match state.identifierScopes, state.tagScopes with
+  | _ :: outer@(_ :: _), _ :: outerTags@(_ :: _) =>
+      set { state with identifierScopes := outer, tagScopes := outerTags }
+  | _, _ => failHere "internal parser error: attempted to leave the file scope"
 
 private def insertCurrentBinding (name : String) (binding : IdentifierBinding) : ParserM Unit :=
   modify fun state =>
@@ -156,6 +177,7 @@ private def typeStart : ParserM Bool := do
   | .identifier name =>
       if name == "char" || name == "short" || name == "int" || name == "long" ||
           name == "signed" || name == "unsigned" || name == "_Bool" ||
+          name == "float" || name == "double" ||
           name == "void" || name == "struct" || name == "union" ||
           name == "enum" || name == "_Atomic" ||
           name == "const" || name == "volatile" || name == "restrict" then
@@ -278,6 +300,48 @@ private def aggregateType (kind : AggregateKind) (name : String) (size : Nat) : 
   | .structKind => .structType name size
   | .unionKind => .unionType name size
 
+private def lookupTagInScopes? (kind : Option AggregateKind) (sourceName : String) :
+    List TagScope → Option String
+  | [] => none
+  | scope :: outer =>
+      match scope.find? fun entry => entry.1 == kind && entry.2.1 == sourceName with
+      | some entry => some entry.2.2
+      | none => lookupTagInScopes? kind sourceName outer
+
+private def lookupTagInCurrentScope? (kind : Option AggregateKind) (sourceName : String) :
+    ParserM (Option String) := do
+  match (← get).tagScopes with
+  | scope :: _ =>
+      pure <| (scope.find? fun entry => entry.1 == kind && entry.2.1 == sourceName).map
+        fun entry => entry.2.2
+  | [] => pure none
+
+private def declareScopedTag (kind : Option AggregateKind) (sourceName : String) :
+    ParserM String := do
+  let state ← get
+  let internalName ←
+    if state.tagScopes.length <= 1 then pure sourceName
+    else
+      let id := state.nextScopedTag
+      modify fun current => { current with nextScopedTag := id + 1 }
+      pure s!"{sourceName}#scope{id}"
+  modify fun current =>
+    match current.tagScopes with
+    | scope :: outer =>
+        { current with tagScopes := ((kind, sourceName, internalName) :: scope) :: outer }
+    | [] => { current with tagScopes := [[(kind, sourceName, internalName)]] }
+  pure internalName
+
+private def resolveTagForDefinition (kind : Option AggregateKind) (sourceName : String) :
+    ParserM String := do
+  match ← lookupTagInCurrentScope? kind sourceName with
+  | some internalName => pure internalName
+  | none => declareScopedTag kind sourceName
+
+private def resolveTagForReference? (kind : Option AggregateKind) (sourceName : String) :
+    ParserM (Option String) := do
+  pure <| lookupTagInScopes? kind sourceName (← get).tagScopes
+
 private def findAggregate? (kind : AggregateKind) (name : String) : ParserM (Option Aggregate) := do
   pure <| (← get).aggregates.toList.find? fun item =>
     item.kind == kind && item.name == name
@@ -327,7 +391,8 @@ private def installStringLiteral (values : Array Int) (encoding : LiteralEncodin
         initializer := some (.list elements pos)
         pos := pos
         hasInitializer := true
-        linkage := .internal } }
+        linkage := .internal
+        isStringLiteral := true } }
   pure name
 
 private def mergeLiteralEncodings (prior next : LiteralEncoding) (pos : Pos) :
@@ -519,14 +584,17 @@ private def parseIntegerBase (first : String) (firstPos : Pos)
   while scanning do
     match (← current).kind with
     | .identifier name =>
-        if isIntegerSpecifier name then
+        if name == "float" || name == "double" then
+          failAt (← current).pos "floating-point types are not yet supported in jmc"
+        else if isIntegerSpecifier name then
           let token ← advance
           specifiers ← specifiers.add name token.pos
         else
           let declarationSpecifierAllowed :=
             (← get).pendingDeclarationSpecifiers.isSome && declarationSpecifierKeyword name
+          let atomicQualifier := name == "_Atomic" && !(← atomicTypeSpecifierStart)
           if name == "const" || name == "volatile" || name == "restrict" ||
-              declarationSpecifierAllowed then
+              atomicQualifier || declarationSpecifierAllowed then
             let extra ← parseTypeQualifiers
             qualifiers := qualifiers.merge extra
           else scanning := false
@@ -599,9 +667,10 @@ private def tokenCanStartType (token : Token) : ParserM Bool := do
   match token.kind with
   | .identifier name =>
       if name == "char" || name == "short" || name == "int" || name == "long" ||
-          name == "signed" || name == "unsigned" ||
+          name == "signed" || name == "unsigned" || name == "_Bool" ||
+          name == "float" || name == "double" ||
           name == "void" || name == "struct" || name == "union" ||
-          name == "enum" || name == "_Atomic" ||
+          name == "enum" || name == "_Atomic" || name == "register" ||
           name == "const" || name == "volatile" || name == "restrict" then
         pure true
       else
@@ -610,80 +679,277 @@ private def tokenCanStartType (token : Token) : ParserM Bool := do
           | _ => false
   | _ => pure false
 
-private def parserAlignUp (value alignment : Nat) : Nat :=
-  if alignment <= 1 then value else ((value + alignment - 1) / alignment) * alignment
+private def parserTypeAlignment (type : CType) : ParserM Nat := do
+  pure (typeAlignmentFrom (← get).aggregates type)
 
-private partial def parserTypeAlignment (type : CType) : ParserM Nat := do
-  match type.stripTopQualifiers with
-  | .array element _ => parserTypeAlignment element
-  | .structType name _ =>
-      pure ((← findAggregate? .structKind name).map (fun item => item.alignment) |>.getD 1)
-  | .unionType name _ =>
-      pure ((← findAggregate? .unionKind name).map (fun item => item.alignment) |>.getD 1)
-  | _ => pure 1
+private structure ConstValue where
+  value : Int
+  isUnsigned : Bool := false
+deriving Repr, BEq, Inhabited
 
-private def applyEnumConstBinary (op : BinaryOp) (lhs rhs : Int) (pos : Pos) : ParserM Int := do
-  requireSignedEnumInt lhs pos
-  requireSignedEnumInt rhs pos
-  match op with
-  | .add => signedEnumResult (lhs + rhs) pos
-  | .sub => signedEnumResult (lhs - rhs) pos
-  | .mul => signedEnumResult (lhs * rhs) pos
-  | .div =>
-      if rhs == 0 then failAt pos "division by zero in enumerator constant expression"
-      signedEnumResult (Int.tdiv lhs rhs) pos
-  | .mod =>
-      if rhs == 0 then failAt pos "remainder by zero in enumerator constant expression"
-      if lhs == -2147483648 && rhs == -1 then
-        failAt pos "signed 32-bit overflow in integer constant expression"
-      pure (Int.tmod lhs rhs)
-  | .shl | .shr =>
-      if rhs < 0 || rhs >= 32 then
-        failAt pos "enumerator shift count must be in 0..31"
-      signedEnumResult (if op == .shl then lhs <<< rhs.toNat else lhs >>> rhs.toNat) pos
-  | .lt => pure (intOfBool (lhs < rhs))
-  | .le => pure (intOfBool (lhs <= rhs))
-  | .gt => pure (intOfBool (lhs > rhs))
-  | .ge => pure (intOfBool (lhs >= rhs))
-  | .eq => pure (intOfBool (lhs == rhs))
-  | .ne => pure (intOfBool (lhs != rhs))
-  | .bitAnd => pure (signedIntOfUInt32 (uint32OfInt lhs &&& uint32OfInt rhs))
-  | .bitXor => pure (signedIntOfUInt32 (uint32OfInt lhs ^^^ uint32OfInt rhs))
-  | .bitOr => pure (signedIntOfUInt32 (uint32OfInt lhs ||| uint32OfInt rhs))
-  | .logicalAnd => pure (intOfBool (lhs != 0 && rhs != 0))
-  | .logicalOr => pure (intOfBool (lhs != 0 || rhs != 0))
+private def applyEnumConstBinary (op : BinaryOp) (lhs rhs : ConstValue) (pos : Pos) :
+    ParserM ConstValue := do
+  if op == .logicalAnd then
+    return { value := intOfBool (lhs.value != 0 && rhs.value != 0), isUnsigned := false }
+  if op == .logicalOr then
+    return { value := intOfBool (lhs.value != 0 || rhs.value != 0), isUnsigned := false }
+  let unsignedOp :=
+    if op == .shl || op == .shr then lhs.isUnsigned
+    else lhs.isUnsigned || rhs.isUnsigned
+  if unsignedOp then
+    let lu := uint32OfInt lhs.value
+    let ru := uint32OfInt rhs.value
+    match op with
+    | .add => pure { value := Int.ofNat (lu + ru).toNat, isUnsigned := true }
+    | .sub => pure { value := Int.ofNat (lu - ru).toNat, isUnsigned := true }
+    | .mul => pure { value := Int.ofNat (lu * ru).toNat, isUnsigned := true }
+    | .div =>
+        if ru == 0 then failAt pos "division by zero in enumerator constant expression"
+        pure { value := Int.ofNat (lu / ru).toNat, isUnsigned := true }
+    | .mod =>
+        if ru == 0 then failAt pos "remainder by zero in enumerator constant expression"
+        pure { value := Int.ofNat (lu % ru).toNat, isUnsigned := true }
+    | .shl | .shr =>
+        if rhs.value < 0 || rhs.value >= 32 then
+          failAt pos "enumerator shift count must be in 0..31"
+        let shift : UInt32 := rhs.value.toNat.toUInt32
+        let res := if op == .shl then lu <<< shift else lu >>> shift
+        pure { value := Int.ofNat res.toNat, isUnsigned := true }
+    | .lt => pure { value := intOfBool (lu < ru), isUnsigned := false }
+    | .le => pure { value := intOfBool (lu <= ru), isUnsigned := false }
+    | .gt => pure { value := intOfBool (lu > ru), isUnsigned := false }
+    | .ge => pure { value := intOfBool (lu >= ru), isUnsigned := false }
+    | .eq => pure { value := intOfBool (lu == ru), isUnsigned := false }
+    | .ne => pure { value := intOfBool (lu != ru), isUnsigned := false }
+    | .bitAnd => pure { value := Int.ofNat (lu &&& ru).toNat, isUnsigned := true }
+    | .bitXor => pure { value := Int.ofNat (lu ^^^ ru).toNat, isUnsigned := true }
+    | .bitOr => pure { value := Int.ofNat (lu ||| ru).toNat, isUnsigned := true }
+    | .logicalAnd | .logicalOr => pure { value := 0 }
+  else
+    let lv := lhs.value
+    let rv := rhs.value
+    requireSignedEnumInt lv pos
+    requireSignedEnumInt rv pos
+    let res ← match op with
+      | .add => signedEnumResult (lv + rv) pos
+      | .sub => signedEnumResult (lv - rv) pos
+      | .mul => signedEnumResult (lv * rv) pos
+      | .div =>
+          if rv == 0 then failAt pos "division by zero in enumerator constant expression"
+          signedEnumResult (Int.tdiv lv rv) pos
+      | .mod =>
+          if rv == 0 then failAt pos "remainder by zero in enumerator constant expression"
+          if lv == -2147483648 && rv == -1 then
+            failAt pos "signed 32-bit overflow in integer constant expression"
+          pure (Int.tmod lv rv)
+      | .shl | .shr =>
+          if rv < 0 || rv >= 32 then
+            failAt pos "enumerator shift count must be in 0..31"
+          signedEnumResult (if op == .shl then lv <<< rv.toNat else lv >>> rv.toNat) pos
+      | .lt => pure (intOfBool (lv < rv))
+      | .le => pure (intOfBool (lv <= rv))
+      | .gt => pure (intOfBool (lv > rv))
+      | .ge => pure (intOfBool (lv >= rv))
+      | .eq => pure (intOfBool (lv == rv))
+      | .ne => pure (intOfBool (lv != rv))
+      | .bitAnd => pure (signedIntOfUInt32 (uint32OfInt lv &&& uint32OfInt rv))
+      | .bitXor => pure (signedIntOfUInt32 (uint32OfInt lv ^^^ uint32OfInt rv))
+      | .bitOr => pure (signedIntOfUInt32 (uint32OfInt lv ||| uint32OfInt rv))
+      | .logicalAnd | .logicalOr => pure 0
+    pure { value := res, isUnsigned := false }
+
+private def parserMemberType? (aggregateType : CType) (name : String) :
+    ParserM (Option CType) := do
+  let aggregate? ← match aggregateType.stripTopQualifiers with
+    | .structType tag _ => findAggregate? .structKind tag
+    | .unionType tag _ => findAggregate? .unionKind tag
+    | _ => pure none
+  pure <| aggregate?.bind fun aggregate =>
+    (aggregate.members.find? fun member => member.name == name).map fun member => member.type
 
 mutual
-  private partial def parseEnumConstPrec (minimum : Nat) (evaluate : Bool := true) : ParserM Int := do
-    let mut lhs ← parseEnumConstPrefix evaluate
+  private partial def parseConstValuePrec (minimum : Nat) (evaluate : Bool := true) :
+      ParserM ConstValue := do
+    let mut lhs ← parseConstValuePrefix evaluate
     let mut parsing := true
     while parsing do
       let token ← current
-      match enumConstInfixInfo? token.kind with
-      | some info =>
-          if info.precedence < minimum then
-            parsing := false
-          else
-            discard advance
-            let shortCircuit := evaluate &&
-              ((info.op == .logicalAnd && lhs == 0) ||
-               (info.op == .logicalOr && lhs != 0))
-            let rhs ← parseEnumConstPrec (info.precedence + 1)
-              (evaluate && !shortCircuit)
-            if evaluate then
-              if shortCircuit then lhs := intOfBool (info.op == .logicalOr)
-              else lhs ← applyEnumConstBinary info.op lhs rhs token.pos
+      if token.kind == .symbol "?" && minimum == 0 then
+        discard advance
+        let takeThen := evaluate && lhs.value != 0
+        let takeElse := evaluate && lhs.value == 0
+        let thenVal ← parseConstValuePrec 0 takeThen
+        discard <| expectSymbol ":"
+        let elseVal ← parseConstValuePrec 0 takeElse
+        let resultUnsigned := thenVal.isUnsigned || elseVal.isUnsigned
+        if evaluate then
+          let chosen := if lhs.value != 0 then thenVal else elseVal
+          let value :=
+            if resultUnsigned then Int.ofNat (uint32OfInt chosen.value).toNat
+            else chosen.value
+          lhs := { value := value, isUnsigned := resultUnsigned }
+        else
+          lhs := { value := 0, isUnsigned := resultUnsigned }
+      else
+        match enumConstInfixInfo? token.kind with
+        | some info =>
+            if info.precedence < minimum then
+              parsing := false
             else
-              lhs := 0
-      | none => parsing := false
+              discard advance
+              let shortCircuit := evaluate &&
+                ((info.op == .logicalAnd && lhs.value == 0) ||
+                 (info.op == .logicalOr && lhs.value != 0))
+              let rhs ← parseConstValuePrec (info.precedence + 1)
+                (evaluate && !shortCircuit)
+              if evaluate then
+                if shortCircuit then
+                  lhs := { value := intOfBool (info.op == .logicalOr), isUnsigned := false }
+                else
+                  lhs ← applyEnumConstBinary info.op lhs rhs token.pos
+              else
+                lhs := { value := 0 }
+        | none => parsing := false
     pure lhs
 
-  private partial def parseEnumConstPrefix (evaluate : Bool) : ParserM Int := do
+  private partial def parseEnumConstPrec (minimum : Nat) (evaluate : Bool := true) : ParserM Int := do
+    pure (← parseConstValuePrec minimum evaluate).value
+
+  private partial def parseSizeofConstOperandType : ParserM CType := do
+    let token ← current
+    match token.kind with
+    | .stringLiteral _ _ =>
+        let (values, encoding, _) ← consumeAdjacentStringLiterals
+        pure (.array encoding.elementType (values.size + 1))
+    | .character _ encoding =>
+        discard advance
+        pure encoding.characterType
+    | .number literal =>
+        discard advance
+        integerLiteralType literal token.pos
+    | .symbol "*" =>
+        discard advance
+        let inner ← parseSizeofConstOperandType
+        match inner.toRValue.pointerPointee? with
+        | some pointee => pure pointee
+        | none => failAt token.pos "dereference operand in sizeof is not a pointer"
+    | .symbol "&" =>
+        discard advance
+        let inner ← parseSizeofConstOperandType
+        pure (.pointer inner)
+    | .symbol "+" | .symbol "-" | .symbol "~" | .symbol "!" =>
+        discard advance
+        let inner ← parseSizeofConstOperandType
+        pure inner.integerPromotion
+    | .symbol "(" =>
+        discard advance
+        let mut type ←
+          if ← typeStart then
+            let (base, typePos) ← parseBaseType
+            let parsed ←
+              if ← symbol? ")" then
+                pure { type := base, name := none, pos := typePos }
+              else
+                parseDeclaratorFull base true
+            if parsed.name.isSome then
+              failAt parsed.pos "sizeof requires a type name, not a named declarator"
+            discard <| expectSymbol ")"
+            pure parsed.type
+          else
+            let inner ← parseSizeofConstOperandType
+            discard <| expectSymbol ")"
+            pure inner
+        while true do
+          if ← acceptSymbol "[" then
+            discard <| parseConstValuePrec 0 false
+            discard <| expectSymbol "]"
+            match type.toRValue.pointerPointee? with
+            | some elem => type := elem
+            | none => failHere "subscripted operand in sizeof is not a pointer or array"
+          else if ← acceptSymbol "." then
+            let (memberName, mPos) ← expectName
+            match ← parserMemberType? type memberName with
+            | some mType => type := mType
+            | none => failAt mPos s!"no member '{memberName}' in sizeof operand"
+          else if ← acceptSymbol "->" then
+            let (memberName, mPos) ← expectName
+            match type.toRValue.pointerPointee? with
+            | some pointee =>
+                match ← parserMemberType? pointee memberName with
+                | some mType => type := mType
+                | none => failAt mPos s!"no member '{memberName}' in sizeof operand"
+            | none => failAt mPos "'->' in sizeof requires a pointer to struct or union"
+          else break
+        pure type
+    | .identifier name =>
+        discard advance
+        let mut type ← match ← lookupBinding? name with
+          | some (.ordinary (some t) _) => pure t
+          | some (.enumConstant _ _) => pure .int
+          | _ => failAt token.pos s!"'{name}' cannot be used in constant sizeof expression"
+        while true do
+          if ← acceptSymbol "[" then
+            discard <| parseConstValuePrec 0 false
+            discard <| expectSymbol "]"
+            match type.toRValue.pointerPointee? with
+            | some elem => type := elem
+            | none => failHere "subscripted operand in sizeof is not a pointer or array"
+          else if ← acceptSymbol "." then
+            let (memberName, mPos) ← expectName
+            match ← parserMemberType? type memberName with
+            | some mType => type := mType
+            | none => failAt mPos s!"no member '{memberName}' in sizeof operand"
+          else if ← acceptSymbol "->" then
+            let (memberName, mPos) ← expectName
+            match type.toRValue.pointerPointee? with
+            | some pointee =>
+                match ← parserMemberType? pointee memberName with
+                | some mType => type := mType
+                | none => failAt mPos s!"no member '{memberName}' in sizeof operand"
+            | none => failAt mPos "'->' in sizeof requires a pointer to struct or union"
+          else break
+        pure type
+    | _ => failAt token.pos "expected expression in sizeof constant expression"
+
+  private partial def parseConstValuePrefix (evaluate : Bool) : ParserM ConstValue := do
     let token ← advance
     match token.kind with
-    | .number literal => pure (if evaluate then literal.value else 0)
-    | .character value _ => pure (if evaluate then value else 0)
+    | .number literal =>
+        let isUnsigned := literal.isUnsigned ||
+          (literal.base != .decimal && literal.value > 2147483647)
+        pure { value := if evaluate then literal.value else 0, isUnsigned }
+    | .character value encoding =>
+        let isUnsigned := !encoding.characterType.isSignedInteger
+        pure { value := if evaluate then value else 0, isUnsigned }
+    | .identifier "sizeof" =>
+        let type ←
+          if ← acceptSymbol "(" then
+            let savedSpecifiers := (← get).pendingDeclarationSpecifiers
+            modify fun state => { state with pendingDeclarationSpecifiers := none }
+            let t ←
+              if ← typeStart then
+                let (base, typePos) ← parseBaseType
+                let parsed ←
+                  if ← symbol? ")" then
+                    pure { type := base, name := none, pos := typePos }
+                  else
+                    parseDeclaratorFull base true
+                if parsed.name.isSome then
+                  failAt parsed.pos "sizeof requires a type name, not a named declarator"
+                pure parsed.type
+              else
+                parseSizeofConstOperandType
+            modify fun state => { state with pendingDeclarationSpecifiers := savedSpecifiers }
+            discard <| expectSymbol ")"
+            pure t
+          else
+            parseSizeofConstOperandType
+        unless type.isObjectType && !type.isVoid && type.wordSize > 0 do
+          failAt token.pos "sizeof requires a complete object type"
+        pure { value := if evaluate then Int.ofNat type.wordSize else 0, isUnsigned := true }
     | .identifier "_Alignof" =>
+        let savedSpecifiers := (← get).pendingDeclarationSpecifiers
+        modify fun state => { state with pendingDeclarationSpecifiers := none }
         discard <| expectSymbol "("
         let (base, typePos) ← parseBaseType
         let parsed ←
@@ -691,36 +957,77 @@ mutual
             pure { type := base, name := none, pos := typePos }
           else
             parseDeclaratorFull base true
+        modify fun state => { state with pendingDeclarationSpecifiers := savedSpecifiers }
         if parsed.name.isSome then
           failAt parsed.pos "_Alignof requires a type name, not a named declarator"
         discard <| expectSymbol ")"
         unless parsed.type.isObjectType do
           failAt typePos "_Alignof requires a complete object type"
-        if evaluate then parserTypeAlignment parsed.type else pure 0
+        let value ← if evaluate then parserTypeAlignment parsed.type else pure 0
+        pure { value := Int.ofNat value, isUnsigned := true }
     | .identifier name =>
         match ← lookupBinding? name with
-        | some (.enumConstant value _) => pure (if evaluate then value else 0)
+        | some (.enumConstant value _) =>
+            pure { value := if evaluate then value else 0, isUnsigned := false }
         | _ => failAt token.pos s!"'{name}' is not an enumerator constant"
-    | .symbol "+" => parseEnumConstPrec 11 evaluate
+    | .symbol "+" => parseConstValuePrec 11 evaluate
     | .symbol "-" =>
-        let value ← parseEnumConstPrec 11 evaluate
-        if evaluate then signedEnumResult (-value) token.pos else pure 0
+        let inner ← parseConstValuePrec 11 evaluate
+        if evaluate then
+          if inner.isUnsigned then
+            let negated := (0 : UInt32) - uint32OfInt inner.value
+            pure { value := Int.ofNat negated.toNat, isUnsigned := true }
+          else
+            pure { value := ← signedEnumResult (-inner.value) token.pos, isUnsigned := false }
+        else pure { value := 0, isUnsigned := inner.isUnsigned }
     | .symbol "~" =>
-        let value ← parseEnumConstPrec 11 evaluate
+        let inner ← parseConstValuePrec 11 evaluate
         if evaluate then
-          requireSignedEnumInt value token.pos
-          pure (~~~value)
-        else pure 0
+          if inner.isUnsigned then
+            pure { value := Int.ofNat (~~~(uint32OfInt inner.value)).toNat, isUnsigned := true }
+          else
+            requireSignedEnumInt inner.value token.pos
+            pure { value := ~~~inner.value, isUnsigned := false }
+        else pure { value := 0, isUnsigned := inner.isUnsigned }
     | .symbol "!" =>
-        let value ← parseEnumConstPrec 11 evaluate
+        let inner ← parseConstValuePrec 11 evaluate
         if evaluate then
-          requireSignedEnumInt value token.pos
-          pure (intOfBool (value == 0))
-        else pure 0
+          if !inner.isUnsigned then requireSignedEnumInt inner.value token.pos
+          pure { value := intOfBool (inner.value == 0), isUnsigned := false }
+        else pure { value := 0, isUnsigned := false }
     | .symbol "(" =>
-        let value ← parseEnumConstPrec 0 evaluate
-        discard <| expectSymbol ")"
-        pure value
+        if ← typeStart then
+          let savedSpecifiers := (← get).pendingDeclarationSpecifiers
+          modify fun state => { state with pendingDeclarationSpecifiers := none }
+          let (base, typePos) ← parseBaseType
+          let parsed ←
+            if ← symbol? ")" then
+              pure { type := base, name := none, pos := typePos }
+            else
+              parseDeclaratorFull base true
+          modify fun state => { state with pendingDeclarationSpecifiers := savedSpecifiers }
+          if parsed.name.isSome then
+            failAt parsed.pos "type name cannot contain a declarator identifier"
+          discard <| expectSymbol ")"
+          let operand ← parseConstValuePrec 11 evaluate
+          let target := parsed.type.toRValue
+          if !evaluate then
+            pure { value := 0, isUnsigned := target.isInteger && !target.isSignedInteger && !target.isBool }
+          else if target.isBool then
+            pure { value := intOfBool (operand.value != 0), isUnsigned := false }
+          else if target.isInteger then
+            if target.isSignedInteger then
+              pure { value := signedIntOfUInt32 (uint32OfInt operand.value), isUnsigned := false }
+            else
+              pure { value := Int.ofNat (uint32OfInt operand.value).toNat, isUnsigned := true }
+          else if target.isPointer && operand.value == 0 then
+            pure { value := 0, isUnsigned := false }
+          else
+            failAt typePos "cast in constant expression requires an integer or null pointer type"
+        else
+          let value ← parseConstValuePrec 0 evaluate
+          discard <| expectSymbol ")"
+          pure value
     | _ => failAt token.pos "expected an integer constant expression"
   private partial def parseBaseType : ParserM (CType × Pos) := do
     let leadingQualifiers ← parseTypeQualifiers
@@ -732,7 +1039,11 @@ mutual
           else
             let base ← match keyword with
               | "void" => pure CType.void
+              | "float" | "double" =>
+                  failAt token.pos "floating-point types are not yet supported in jmc"
               | "_Atomic" =>
+                  let savedSpecifiers := (← get).pendingDeclarationSpecifiers
+                  modify fun state => { state with pendingDeclarationSpecifiers := none }
                   discard <| expectSymbol "("
                   let (atomicBase, atomicPos) ← parseBaseType
                   let parsed ←
@@ -740,6 +1051,7 @@ mutual
                       pure { type := atomicBase, name := none, pos := atomicPos }
                     else
                       parseDeclaratorFull atomicBase true
+                  modify fun state => { state with pendingDeclarationSpecifiers := savedSpecifiers }
                   if parsed.name.isSome then
                     failAt parsed.pos "_Atomic requires a type name, not a named declarator"
                   discard <| expectSymbol ")"
@@ -752,17 +1064,20 @@ mutual
                     failAt atomicPos "_Atomic type specifier requires a complete object type"
                   pure (parsed.type.withQualifiers { isAtomic := true })
               | "enum" =>
-                  let (name, tagPos, named) ←
+                  let (sourceName, tagPos, named) ←
                     match (← current).kind with
                     | .identifier _ =>
                         let (name, pos) ← expectName
                         pure (name, pos, true)
                     | _ => pure (← freshAnonymousEnumName, token.pos, false)
                   if ← acceptSymbol "{" then
-                    match ← findEnumTag? name with
+                    let internalName ←
+                      if named then resolveTagForDefinition none sourceName
+                      else pure sourceName
+                    match ← findEnumTag? internalName with
                     | some prior =>
                         if prior.complete then
-                          failAt tagPos s!"redefinition of enum '{name}'"
+                          failAt tagPos s!"redefinition of enum '{sourceName}'"
                     | none => pure ()
                     let mut nextValue : Int := 0
                     let mut count := 0
@@ -782,15 +1097,18 @@ mutual
                         failHere "expected ',' or '}' after enumerator"
                     if count == 0 then failAt token.pos "an enum definition requires an enumerator"
                     discard <| expectSymbol "}"
-                    installEnumTag { name := name, complete := true, pos := tagPos }
-                    pure (.enumType name)
+                    installEnumTag { name := internalName, complete := true, pos := tagPos }
+                    pure (.enumType internalName)
                   else
                     if !named then failAt token.pos "anonymous enum requires a definition"
-                    match ← findEnumTag? name with
-                    | some prior =>
-                        if !prior.complete then failAt tagPos s!"enum '{name}' is incomplete"
-                        pure (.enumType name)
-                    | none => failAt tagPos s!"use of undeclared enum tag '{name}'"
+                    match ← resolveTagForReference? none sourceName with
+                    | some internalName =>
+                        match ← findEnumTag? internalName with
+                        | some prior =>
+                            if !prior.complete then failAt tagPos s!"enum '{sourceName}' is incomplete"
+                            pure (.enumType internalName)
+                        | none => failAt tagPos s!"use of undeclared enum tag '{sourceName}'"
+                    | none => failAt tagPos s!"use of undeclared enum tag '{sourceName}'"
               | _ =>
                   let kind? :=
                     if keyword == "struct" then some AggregateKind.structKind
@@ -802,12 +1120,13 @@ mutual
                       | some (.typedefName type _) => pure type
                       | _ => failAt token.pos "expected a C type specifier"
                   | some kind =>
-                      let (name, _) ← expectName
+                      let (sourceName, _) ← expectName
                       if ← acceptSymbol "{" then
+                        let name ← resolveTagForDefinition (some kind) sourceName
                         match ← findAggregate? kind name with
                         | some prior =>
                             if prior.size != 0 || !prior.members.isEmpty then
-                              failAt token.pos s!"redefinition of {aggregateKindName kind} '{name}'"
+                              failAt token.pos s!"redefinition of {aggregateKindName kind} '{sourceName}'"
                         | none => pure ()
                         installAggregate {
                           kind := kind, name := name, members := #[], size := 0, pos := token.pos }
@@ -917,7 +1236,7 @@ mutual
                                       structBitCursor + width <= 32 then
                                     (structSize - 1, structBitCursor)
                                   else
-                                    (parserAlignUp structSize alignment, 0)
+                                    (alignUp structSize alignment, 0)
                                 members := members.push {
                                   type := memberType, name := memberName, offset := offset,
                                   bitWidth := some width, bitOffset := bitOffset,
@@ -934,7 +1253,7 @@ mutual
                                 structBitCursor := 0
                                 let offset :=
                                   if kind == .structKind then
-                                    parserAlignUp structSize alignment
+                                    alignUp structSize alignment
                                   else 0
                                 members := members.push {
                                   type := memberType, name := memberName, offset := offset,
@@ -951,10 +1270,10 @@ mutual
                           discard <| expectSymbol ";"
                         discard <| expectSymbol "}"
                         let rawSize := if kind == .structKind then structSize else unionSize
-                        let size := parserAlignUp rawSize aggregateAlignment
+                        let size := alignUp rawSize aggregateAlignment
                         if namedMemberCount == 0 then
                           failAt token.pos
-                            s!"{aggregateKindName kind} '{name}' requires a named member"
+                            s!"{aggregateKindName kind} '{sourceName}' requires a named member"
                         let aggregate := {
                           kind := kind, name := name, members := members, size := size,
                           alignment := aggregateAlignment,
@@ -963,6 +1282,13 @@ mutual
                         installAggregate aggregate
                         pure (aggregateType kind name size)
                       else
+                        let name ←
+                          if ← symbol? ";" then
+                            resolveTagForDefinition (some kind) sourceName
+                          else
+                            match ← resolveTagForReference? (some kind) sourceName with
+                            | some existing => pure existing
+                            | none => declareScopedTag (some kind) sourceName
                         let size := (← findAggregate? kind name).map (fun item => item.size) |>.getD 0
                         pure (aggregateType kind name size)
             let trailingQualifiers ← parseTypeQualifiers
@@ -980,8 +1306,12 @@ mutual
     let token ← current
     let mut shape ← match token.kind with
       | .identifier name =>
-          discard advance
-          pure (.name (some name) token.pos)
+          if isCKeyword name then
+            if allowAbstract then pure (.name none token.pos)
+            else failAt token.pos s!"cannot use keyword '{name}' as an identifier"
+          else
+            discard advance
+            pure (.name (some name) token.pos)
       | .symbol "(" =>
           let startsParameterList ← tokenCanStartType (← peekToken 1)
           if allowAbstract && startsParameterList then
@@ -1205,15 +1535,6 @@ private def parseInitializerDesignators : ParserM (Array InitializerDesignator) 
       parsing := false
   pure designators
 
-private def parsedMemberType? (aggregateType : CType) (name : String) :
-    ParserM (Option CType) := do
-  let aggregate? ← match aggregateType.stripTopQualifiers with
-    | .structType tag _ => findAggregate? .structKind tag
-    | .unionType tag _ => findAggregate? .unionKind tag
-    | _ => pure none
-  pure <| aggregate?.bind fun aggregate =>
-    (aggregate.members.find? fun member => member.name == name).map fun member => member.type
-
 mutual
   private partial def parsedExprType? : Expr → ParserM (Option CType)
     | .intLit _ type _ => pure (some type)
@@ -1261,11 +1582,15 @@ mutual
         pure <| (← parsedLValueType? value).map CType.pointer
     | .unary .dereference value _ => do
         pure <| (← parsedExprType? value).bind CType.pointerPointee? |>.map CType.toRValue
+    | .unary .plus value _ | .unary .neg value _ | .unary .bitNot value _ => do
+        pure <| (← parsedExprType? value).map CType.integerPromotion
     | .unary .. | .binary .. => pure (some .int)
     | .sizeofExpr .. | .sizeofType .. | .alignofType .. =>
         pure (some (CType.cInteger .longRank false))
-    | .subscript base _ _ => do
-        pure <| (← parsedExprType? base).bind CType.pointerPointee? |>.map CType.toRValue
+    | .subscript base index _ => do
+        let basePointee := (← parsedExprType? base).bind CType.pointerPointee?
+        let indexPointee := (← parsedExprType? index).bind CType.pointerPointee?
+        pure <| (basePointee.orElse (fun _ => indexPointee)).map CType.toRValue
     | .member base name indirect _ => do
         let aggregateType? ←
           if indirect then
@@ -1275,7 +1600,7 @@ mutual
             | some type => pure (some type)
             | none => parsedExprType? base
         match aggregateType? with
-        | some type => pure <| (← parsedMemberType? type name).map CType.toRValue
+        | some type => pure <| (← parserMemberType? type name).map CType.toRValue
         | none => pure none
 
   private partial def parsedLValueType? : Expr → ParserM (Option CType)
@@ -1286,14 +1611,16 @@ mutual
     | .compoundLiteral type _ _ _ => pure (some type)
     | .unary .dereference value _ => do
         pure <| (← parsedExprType? value).bind CType.pointerPointee?
-    | .subscript base _ _ => do
-        pure <| (← parsedExprType? base).bind CType.pointerPointee?
+    | .subscript base index _ => do
+        let basePointee := (← parsedExprType? base).bind CType.pointerPointee?
+        let indexPointee := (← parsedExprType? index).bind CType.pointerPointee?
+        pure (basePointee.orElse (fun _ => indexPointee))
     | .member base name indirect _ => do
         let aggregateType? ←
           if indirect then pure <| (← parsedExprType? base).bind CType.pointerPointee?
           else parsedLValueType? base
         match aggregateType? with
-        | some type => parsedMemberType? type name
+        | some type => parserMemberType? type name
         | none => pure none
     | .genericSelection control associations _ => do
         match ← parsedExprType? control with
@@ -1386,7 +1713,7 @@ mutual
       | .symbol "~" => pure (.unary .bitNot (← parseExprPrec 13) token.pos)
       | .symbol "&" => pure (.unary .addressOf (← parseExprPrec 13) token.pos)
       | .symbol "*" => pure (.unary .dereference (← parseExprPrec 13) token.pos)
-      | .symbol "+" => parseExprPrec 13
+      | .symbol "+" => pure (.unary .plus (← parseExprPrec 13) token.pos)
       | .symbol "++" => pure (.prefix .inc (← parseExprPrec 13) token.pos)
       | .symbol "--" => pure (.prefix .dec (← parseExprPrec 13) token.pos)
       | .number literal => pure (.intLit literal.value (← integerLiteralType literal token.pos) token.pos)
@@ -1411,18 +1738,24 @@ mutual
             discard <| expectSymbol ")"
             pure value
           else if name == "sizeof" then
-            discard <| expectSymbol "("
-            let result ←
-              if ← typeStart then
-                let (base, _) ← parseBaseType
-                let type ←
-                  if ← symbol? ")" then pure base
-                  else pure (← parseDeclaratorFull base true).type
-                pure (.sizeofType type token.pos)
-              else
-                pure (.sizeofExpr (← parseExprPrec 0) token.pos)
-            discard <| expectSymbol ")"
-            pure result
+            if ← acceptSymbol "(" then
+              let result ←
+                if ← typeStart then
+                  let (base, typePos) ← parseBaseType
+                  let parsed ←
+                    if ← symbol? ")" then
+                      pure { type := base, name := none, pos := typePos }
+                    else
+                      parseDeclaratorFull base true
+                  if parsed.name.isSome then
+                    failAt parsed.pos "sizeof requires a type name, not a named declarator"
+                  pure (.sizeofType parsed.type token.pos)
+                else
+                  pure (.sizeofExpr (← parseExprPrec 0) token.pos)
+              discard <| expectSymbol ")"
+              pure result
+            else
+              pure (.sizeofExpr (← parseExprPrec 13) token.pos)
           else if name == "_Alignof" then
             discard <| expectSymbol "("
             unless ← typeStart do
@@ -1478,6 +1811,8 @@ mutual
             discard <| expectSymbol ")"
             pure (.genericSelection control associations token.pos)
           else
+            if isCKeyword name then
+              failAt token.pos s!"unexpected keyword '{name}' in expression"
             match ← lookupBinding? name with
             | some (.enumConstant constant _) => pure (.intLit constant .int token.pos)
             | _ =>
@@ -1494,10 +1829,15 @@ mutual
                 else pure (.variable name token.pos)
       | .symbol "(" =>
           if ← typeStart then
-            let (base, _) ← parseBaseType
-            let type ←
-              if ← symbol? ")" then pure base
-              else pure (← parseDeclaratorFull base true).type
+            let (base, typePos) ← parseBaseType
+            let parsed ←
+              if ← symbol? ")" then
+                pure { type := base, name := none, pos := typePos }
+              else
+                parseDeclaratorFull base true
+            if parsed.name.isSome then
+              failAt parsed.pos "type name cannot contain a declarator identifier"
+            let type := parsed.type
             discard <| expectSymbol ")"
             if ← symbol? "{" then
               let initializer ← parseAutomaticInitializer
@@ -1540,10 +1880,8 @@ mutual
         result := .member result name true memberPos
       else if ← acceptSymbol "++" then
         result := .postfix .inc result result.pos
-        looping := false
       else if ← acceptSymbol "--" then
         result := .postfix .dec result result.pos
-        looping := false
       else looping := false
     pure result
 end
@@ -1564,11 +1902,15 @@ private def parseConstantInitializer : ParserM ConstantInitializer := do
     | .stringLiteral _ _ => failAt token.pos "internal parser error: unclassified string initializer"
     | .identifier name =>
         match ← lookupBinding? name with
-        | some (.ordinary _ _) =>
-            unless ← isFunctionName name do
+        | some (.ordinary type? _) =>
+            if ← isFunctionName name then
+              discard advance
+              pure (.functionDesignator name token.pos)
+            else if type?.any CType.isArray then
+              discard advance
+              pure (.objectDesignator name true token.pos)
+            else
               failAt token.pos s!"'{name}' is not an enumerator constant"
-            discard advance
-            pure (.functionDesignator name token.pos)
         | _ => pure (.integer (← parseEnumConstPrec 0))
     | _ => pure (.integer (← parseEnumConstPrec 0))
 
@@ -1802,7 +2144,7 @@ mutual
       | some "typedef" =>
         if specifiers.isThreadLocal then
           failAt typePos "'_Thread_local' may not be combined with 'typedef'"
-        unless specifiers.function == {} do
+        unless specifiers.function == ({} : FunctionSpecifiers) do
           failAt typePos "function specifiers may not appear in a typedef declaration"
         if specifiers.alignment.specified then
           failAt typePos "_Alignas may not be used in a typedef declaration"
@@ -1826,7 +2168,7 @@ mutual
         if specifiers.isThreadLocal then
           failAt typePos "block-scope '_Thread_local' requires 'static' or 'extern'"
         if ← acceptSymbol ";" then
-          unless specifiers.function == {} do
+          unless specifiers.function == ({} : FunctionSpecifiers) do
             failAt typePos "function specifiers require a function declarator"
           if specifiers.alignment.specified then
             failAt typePos "_Alignas requires an object declarator"
@@ -1868,21 +2210,9 @@ mutual
           let declarationPos := (← current).pos
           let (base, typePos, specifiers) ← parseDeclarationBaseType
           match specifiers.storageClass with
-          | some "typedef" =>
-            if specifiers.isThreadLocal then
-              failAt typePos "'_Thread_local' may not be combined with 'typedef'"
-            unless specifiers.function == {} do
-              failAt typePos "function specifiers may not appear in a typedef declaration"
-            if specifiers.alignment.specified then
-              failAt typePos "_Alignas may not be used in a typedef declaration"
-            parseTypedefDeclarators base typePos
-            pure (some (.expression none declarationPos))
-          | some "extern" =>
-              pure (some (← parseExternBlockDeclarators base typePos declarationPos
-                specifiers.function specifiers.alignment specifiers.isThreadLocal))
-          | some "static" =>
-              pure (some (← parseStaticLocalDeclarators base typePos declarationPos
-                specifiers.function specifiers.alignment specifiers.isThreadLocal))
+          | some "typedef" | some "extern" | some "static" =>
+              failAt typePos
+                s!"'{specifiers.storageClass.getD ""}' is not permitted in a for-loop init declaration"
           | some "register" =>
               if specifiers.isThreadLocal then
                 failAt typePos "block-scope '_Thread_local' requires 'static' or 'extern'"

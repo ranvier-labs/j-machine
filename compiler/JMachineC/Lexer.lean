@@ -34,6 +34,7 @@ structure Token where
 deriving Repr, BEq
 
 private structure LexerState where
+  file : String
   input : Array Char
   index : Nat := 0
   line : Nat := 1
@@ -41,11 +42,11 @@ private structure LexerState where
   atLineStart : Bool := true
   macros : List (String × IntegerToken) := []
   tokens : Array Token := #[]
-  resumeInputs : List (Array Char × Nat × Nat × Nat × Bool) := []
+  resumeInputs : List (String × Array Char × Nat × Nat × Nat × Bool) := []
   stdatomicIncluded : Bool := false
 
 private def LexerState.pos (state : LexerState) : Pos :=
-  { line := state.line, column := state.column }
+  { file := state.file, line := state.line, column := state.column }
 
 private def current? (state : LexerState) : Option Char := state.input[state.index]?
 private def peek? (state : LexerState) (distance : Nat := 1) : Option Char :=
@@ -137,12 +138,24 @@ private def readNumber (file : String) (state : LexerState) :
   if current? state == some '0' && (peek? state == some 'x' || peek? state == some 'X') then
     let afterPrefix := advance (advance state)
     let (digits, rest) := takeWhile afterPrefix fun c => (digitValue? 16 c).isSome
+    if current? rest == some '.' || current? rest == some 'p' || current? rest == some 'P' then
+      throw {
+        file := file, pos := pos,
+        message := "floating-point literals are not yet supported in jmc" }
     finishIntegerToken file pos (← parseDigits file pos 16 digits) .hexadecimal rest
   else if current? state == some '0' then
     let (digits, rest) := takeWhile state (fun c => c.isDigit)
+    if current? rest == some '.' || current? rest == some 'e' || current? rest == some 'E' then
+      throw {
+        file := file, pos := pos,
+        message := "floating-point literals are not yet supported in jmc" }
     finishIntegerToken file pos (← parseDigits file pos 8 digits) .octal rest
   else
     let (digits, rest) := takeWhile state (fun c => c.isDigit)
+    if current? rest == some '.' || current? rest == some 'e' || current? rest == some 'E' then
+      throw {
+        file := file, pos := pos,
+        message := "floating-point literals are not yet supported in jmc" }
     finishIntegerToken file pos (← parseDigits file pos 10 digits) .decimal rest
 
 private def simpleEscape? (c : Char) : Option Nat :=
@@ -237,14 +250,23 @@ private def packMulticharacterValue (values : Array Int) : Nat :=
   values.foldl (fun result value =>
     ((result <<< 8) ||| ((Int.emod value 0x100).toNat)) &&& 0xffffffff) 0
 
+private def skipLineSplice? (state : LexerState) : Option LexerState :=
+  if current? state == some '\\' then
+    let escaped := advance state
+    if current? escaped == some '\n' then some (advance escaped)
+    else if current? escaped == some '\r' && peek? escaped == some '\n' then
+      some (advance (advance escaped))
+    else none
+  else none
+
 private def readCharacter (file : String) (encoding : LiteralEncoding)
     (state : LexerState) : Except CompileError (Int × LexerState) := do
   let pos := state.pos
   let mut cursor := advance state
   let mut units := #[]
   while current? cursor != some '\'' do
-    if current? cursor == some '\\' && current? (advance cursor) == some '\n' then
-      cursor := advance (advance cursor)
+    if let some spliced := skipLineSplice? cursor then
+      cursor := spliced
       continue
     let (unit, rest) ← match current? cursor with
       | none | some '\n' =>
@@ -269,18 +291,16 @@ private partial def readStringLoop (file : String) (pos : Pos)
     (encoding : LiteralEncoding)
     (cursor : LexerState) (units : Array LiteralUnit) :
     Except CompileError (Array LiteralUnit × LexerState) := do
-  match current? cursor with
+  if let some spliced := skipLineSplice? cursor then
+    readStringLoop file pos encoding spliced units
+  else match current? cursor with
   | none | some '\n' =>
       throw { file := file, pos := pos, message := "unterminated string literal" }
   | some '"' => pure (units, advance cursor)
   | some '\\' =>
-      let escaped := advance cursor
-      if current? escaped == some '\n' then
-        readStringLoop file pos encoding (advance escaped) units
-      else
-        let (unit, rest) ← readEscapeValue file pos escaped
-        validateLiteralUnit file pos encoding unit
-        readStringLoop file pos encoding rest (units.push unit)
+      let (unit, rest) ← readEscapeValue file pos (advance cursor)
+      validateLiteralUnit file pos encoding unit
+      readStringLoop file pos encoding rest (units.push unit)
   | some c =>
       readStringLoop file pos encoding (advance cursor) (units.push (.scalar c.toNat))
 
@@ -363,8 +383,20 @@ private def stdatomicHeader : String :=
   "#define ATOMIC_LLONG_LOCK_FREE 0\n" ++
   "#define ATOMIC_POINTER_LOCK_FREE 2\n"
 
-private def parseDirective (file : String) (state : LexerState) :
+private partial def skipDirectiveTail (file : String) (state : LexerState) :
     Except CompileError LexerState := do
+  let cursor := skipHorizontal state
+  if current? cursor == some '/' && peek? cursor == some '/' then
+    pure (skipLine (advance (advance cursor)))
+  else if current? cursor == some '/' && peek? cursor == some '*' then
+    let afterComment ← skipBlockComment file cursor.pos (advance (advance cursor))
+    skipDirectiveTail file afterComment
+  else
+    pure cursor
+
+private def parseDirective (state : LexerState) :
+    Except CompileError LexerState := do
+  let file := state.file
   let directivePos := state.pos
   let afterHash := skipHorizontal (advance state)
   let (directive, afterDirective) := takeWhile afterHash isIdentRest
@@ -386,21 +418,24 @@ private def parseDirective (file : String) (state : LexerState) :
         file := file
         pos := beforeHeader.pos
         message := s!"unsupported system header <{header}>" }
-    let tail := skipHorizontal (advance afterHeader)
-    unless current? tail == some '\n' || current? tail == none do
-      throw { file := file, pos := tail.pos, message := "unexpected tokens after #include" }
-    let resume := skipLine tail
+    let tail ← skipDirectiveTail file (advance afterHeader)
+    let resume ←
+      if tail.atLineStart || current? tail == none then pure tail
+      else if current? tail == some '\n' then pure (skipLine tail)
+      else throw { file := file, pos := tail.pos, message := "unexpected tokens after #include" }
     if state.stdatomicIncluded then
       return resume
     return {
       state with
+      file := "<stdatomic.h>"
       input := stdatomicHeader.toList.toArray
       index := 0
+      line := 1
       column := 1
       atLineStart := true
       stdatomicIncluded := true
       resumeInputs :=
-        (resume.input, resume.index, resume.line, resume.column, resume.atLineStart) ::
+        (resume.file, resume.input, resume.index, resume.line, resume.column, resume.atLineStart) ::
           state.resumeInputs }
   if directive != "define" then
     throw {
@@ -409,24 +444,35 @@ private def parseDirective (file : String) (state : LexerState) :
       message := s!"unsupported preprocessor directive '#{directive}'" }
   let beforeName := skipHorizontal afterDirective
   let namePos := beforeName.pos
-  let (name, afterName) := takeWhile beforeName isIdentRest
-  if name.isEmpty then
+  unless (current? beforeName).any isIdentStart do
     throw { file := file, pos := namePos, message := "expected macro name after #define" }
+  let (name, afterName) := takeWhile beforeName isIdentRest
   let beforeValue := skipHorizontal afterName
   let (negative, numberStart) :=
-    if current? beforeValue == some '-' then (true, advance beforeValue)
+    if current? beforeValue == some '-' then (true, skipHorizontal (advance beforeValue))
     else (false, beforeValue)
   let (literal, afterNumber) ← readNumber file numberStart
-  let tail := skipHorizontal afterNumber
-  match current? tail with
-  | none | some '\n' =>
-      let literal := if negative then { literal with value := -literal.value } else literal
-      pure { skipLine tail with macros := (name, literal) :: state.macros }
-  | some _ =>
-      throw {
-        file := file
-        pos := tail.pos
-        message := "only object-like integer #define values are supported" }
+  let tail ← skipDirectiveTail file afterNumber
+  let finalize (nextState : LexerState) : LexerState :=
+    let adjusted :=
+      if negative then
+        if literal.isUnsigned || (literal.base != .decimal && literal.value > 2147483647) then
+          { literal with
+            value := Int.emod (-literal.value) 0x100000000
+            isUnsigned := true }
+        else
+          { literal with value := -literal.value }
+      else literal
+    { nextState with macros := (name, adjusted) :: state.macros }
+  if tail.atLineStart || current? tail == none then
+    pure (finalize tail)
+  else if current? tail == some '\n' then
+    pure (finalize (skipLine tail))
+  else
+    throw {
+      file := file
+      pos := tail.pos
+      message := "only object-like integer #define values are supported" }
 
 private def twoCharacterSymbol? (first second : Char) : Option String :=
   let pair := String.ofList [first, second]
@@ -460,23 +506,31 @@ private def advanceBy : Nat → LexerState → LexerState
   | 0, state => state
   | count + 1, state => advanceBy count (advance state)
 
-private partial def scan (file : String) (state : LexerState) :
+private partial def scan (state : LexerState) :
     Except CompileError LexerState := do
+  let file := state.file
   match current? state with
   | none =>
       match state.resumeInputs with
-      | (input, index, line, column, atLineStart) :: rest =>
-          scan file { state with input, index, line, column, atLineStart, resumeInputs := rest }
+      | (resumeFile, input, index, line, column, atLineStart) :: rest =>
+          scan {
+            state with
+            file := resumeFile, input, index, line, column, atLineStart,
+            resumeInputs := rest }
       | [] => pure { state with tokens := state.tokens.push { kind := .eof, pos := state.pos } }
   | some c =>
       if c.isWhitespace then
-        scan file (advance state)
+        scan (advance state)
       else if c == '/' && peek? state == some '/' then
-        scan file (skipLine (advance (advance state)))
+        scan (skipLine (advance (advance state)))
       else if c == '/' && peek? state == some '*' then
-        scan file (← skipBlockComment file state.pos (advance (advance state)))
+        scan (← skipBlockComment file state.pos (advance (advance state)))
       else if c == '#' && state.atLineStart then
-        scan file (← parseDirective file state)
+        scan (← parseDirective state)
+      else if c == '.' && (peek? state).any Char.isDigit then
+        throw {
+          file := file, pos := state.pos,
+          message := "floating-point literals are not yet supported in jmc" }
       else if c == 'u' && peek? state == some '8' && peek? state 2 == some '\'' then
         throw {
           file := file, pos := state.pos,
@@ -485,13 +539,13 @@ private partial def scan (file : String) (state : LexerState) :
         let quoteState := advanceBy prefixLength state
         let pos := state.pos
         let (values, rest) ← readString file encoding quoteState
-        scan file { rest with tokens := rest.tokens.push {
+        scan { rest with tokens := rest.tokens.push {
           kind := .stringLiteral values encoding, pos } }
       else if let some (encoding, prefixLength) := prefixedCharacterStart? state then
         let quoteState := advanceBy prefixLength state
         let pos := state.pos
         let (value, rest) ← readCharacter file encoding quoteState
-        scan file { rest with tokens := rest.tokens.push {
+        scan { rest with tokens := rest.tokens.push {
           kind := .character value encoding, pos } }
       else if isIdentStart c then
         let pos := state.pos
@@ -499,38 +553,38 @@ private partial def scan (file : String) (state : LexerState) :
         let kind := match macroValue? state name with
           | some literal => TokenKind.number literal
           | none => TokenKind.identifier name
-        scan file { rest with tokens := rest.tokens.push { kind, pos } }
+        scan { rest with tokens := rest.tokens.push { kind, pos } }
       else if c.isDigit then
         let pos := state.pos
         let (literal, rest) ← readNumber file state
-        scan file { rest with tokens := rest.tokens.push { kind := .number literal, pos } }
+        scan { rest with tokens := rest.tokens.push { kind := .number literal, pos } }
       else if c == '\'' then
         let pos := state.pos
         let (value, rest) ← readCharacter file .ordinary state
-        scan file { rest with tokens := rest.tokens.push {
+        scan { rest with tokens := rest.tokens.push {
           kind := .character value .ordinary, pos } }
       else if c == '"' then
         let pos := state.pos
         let (values, rest) ← readString file .ordinary state
-        scan file { rest with tokens := rest.tokens.push {
+        scan { rest with tokens := rest.tokens.push {
           kind := .stringLiteral values .ordinary, pos } }
       else
         match (peek? state).bind fun second =>
             (peek? state 2).bind (threeCharacterSymbol? c second) with
         | some symbol =>
             let rest := advance (advance (advance state))
-            scan file { rest with tokens := rest.tokens.push {
+            scan { rest with tokens := rest.tokens.push {
               kind := .symbol symbol, pos := state.pos } }
         | none =>
           match peek? state >>= twoCharacterSymbol? c with
           | some symbol =>
               let rest := advance (advance state)
-              scan file { rest with tokens := rest.tokens.push {
+              scan { rest with tokens := rest.tokens.push {
                 kind := .symbol symbol, pos := state.pos } }
           | none =>
               if isSingleSymbol c then
                 let rest := advance state
-                scan file { rest with tokens := rest.tokens.push {
+                scan { rest with tokens := rest.tokens.push {
                   kind := .symbol (String.singleton c), pos := state.pos } }
               else
                 throw {
@@ -539,7 +593,7 @@ private partial def scan (file : String) (state : LexerState) :
                   message := s!"unexpected character '{c}'" }
 
 def lex (source file : String) : Except CompileError (Array Token) := do
-  let state ← scan file { input := source.toList.toArray }
+  let state ← scan { file := file, input := source.toList.toArray }
   pure state.tokens
 
 end JMachineC

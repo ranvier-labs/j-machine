@@ -88,6 +88,14 @@ def instructionPair (high : Instruction) (low : Instruction := 0) : Word :=
 
 def operandR (number : Nat) : Nat := number &&& 3
 def operandA (number : Nat) : Nat := 0x04 ||| (number &&& 3)
+def operandConstNil : Nat := 0x08
+def operandConstFalse : Nat := 0x09
+def operandConstTrue : Nat := 0x0a
+def operandConstSignBit : Nat := 0x0b
+def operandConstByteMask : Nat := 0x0c
+def operandConstTenBitMask : Nat := 0x0d
+def operandConstHalfMask : Nat := 0x0e
+def operandConstAddressMask : Nat := 0x0f
 def operandMemoryRegister (offsetRegister addressRegister : Nat) : Nat :=
   0x10 ||| ((offsetRegister &&& 3) <<< 2) ||| (addressRegister &&& 3)
 def operandImmediate (value : Int) : Nat := 0x20 ||| (intData value &&& 0x1f)

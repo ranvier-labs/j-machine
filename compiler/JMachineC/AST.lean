@@ -5,8 +5,9 @@ public section
 namespace JMachineC
 
 structure Pos where
-  line : Nat
-  column : Nat
+  file : String := ""
+  line : Nat := 0
+  column : Nat := 0
 deriving Repr, BEq, Inhabited
 
 structure CompileError where
@@ -15,8 +16,13 @@ structure CompileError where
   message : String
 deriving Repr, BEq
 
+def effectiveErrorFile (fallback : String) (pos : Pos) : String :=
+  if pos.file.isEmpty then fallback else pos.file
+
 instance : ToString CompileError where
-  toString e := s!"{e.file}:{e.pos.line}:{e.pos.column}: {e.message}"
+  toString e :=
+    let displayFile := effectiveErrorFile e.file e.pos
+    s!"{displayFile}:{e.pos.line}:{e.pos.column}: {e.message}"
 
 structure TypeQualifiers where
   isConst : Bool := false
@@ -176,7 +182,7 @@ def CType.isInt (type : CType) : Bool :=
 def CType.integerInfo? (type : CType) : Option (IntegerRank × Bool) :=
   match type.stripTopQualifiers with
   | .int => some (.intRank, true)
-  | .boolType => some (.boolRank, true)
+  | .boolType => some (.boolRank, false)
   | .plainChar => some (.charRank, true)
   | .integer rank isSigned => some (rank, isSigned)
   | .enumType _ => some (.intRank, true)
@@ -201,7 +207,11 @@ def CType.isBool (type : CType) : Bool :=
 def CType.integerPromotion (type : CType) : CType :=
   match type.integerInfo? with
   | some (rank, isSigned) =>
-      if rank.level < IntegerRank.intRank.level then
+      if rank == .boolRank then
+        -- _Bool is an unsigned integer type whose value range {0, 1} fits
+        -- in int, so C integer promotion always yields int.
+        .int
+      else if rank.level < IntegerRank.intRank.level then
         -- Every scalar object occupies one 32-bit addressed MDP word.  A
         -- signed narrow-rank type therefore fits in int; an unsigned one has
         -- the full unsigned word range and promotes to unsigned int.
@@ -300,7 +310,22 @@ structure Aggregate where
   pos : Pos
 deriving Repr, Inhabited
 
+def alignUp (value alignment : Nat) : Nat :=
+  if alignment <= 1 then value else ((value + alignment - 1) / alignment) * alignment
+
+partial def typeAlignmentFrom (aggregates : Array Aggregate) (type : CType) : Nat :=
+  match type.stripTopQualifiers with
+  | .array element _ => typeAlignmentFrom aggregates element
+  | .structType name _ =>
+      (aggregates.find? fun item => item.kind == .structKind && item.name == name).map
+        (fun item => item.alignment) |>.getD 1
+  | .unionType name _ =>
+      (aggregates.find? fun item => item.kind == .unionKind && item.name == name).map
+        (fun item => item.alignment) |>.getD 1
+  | _ => 1
+
 inductive UnaryOp where
+  | plus
   | neg
   | logicalNot
   | bitNot
@@ -471,6 +496,7 @@ structure Global where
   linkage : Linkage := .external
   isThreadLocal : Bool := false
   alignment : AlignmentSpec := {}
+  isStringLiteral : Bool := false
   translationUnit : Nat := 0
 deriving Repr, Inhabited
 

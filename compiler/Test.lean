@@ -2,9 +2,8 @@ import JMachineC
 
 open JMachineC JMachineC.MDP
 
-private def fail (message : String) : IO α := do
-  IO.eprintln s!"JMC TEST FAIL: {message}"
-  IO.Process.exit 1
+private def fail (message : String) : IO α :=
+  throw (IO.userError message)
 
 private def expect (condition : Bool) (message : String) : IO Unit :=
   unless condition do fail message
@@ -13,6 +12,29 @@ private def expectCompile (name source : String) : IO Compilation :=
   match compileC source name with
   | .ok compilation => pure compilation
   | .error error => fail s!"{name} did not compile: {error}"
+
+private def expectCompileError (name source expectedDiagnostic : String)
+    (options : CompilerOptions := {}) : IO Unit :=
+  match compileCWithOptions source name options with
+  | .ok _ => fail s!"{name} unexpectedly compiled (expected diagnostic '{expectedDiagnostic}')"
+  | .error error =>
+      expect (error.message.contains expectedDiagnostic)
+        s!"{name} produced wrong diagnostic '{error.message}' (expected '{expectedDiagnostic}')"
+
+private structure TestSummary where
+  passed : Nat := 0
+  failed : Nat := 0
+  failures : Array (String × String) := #[]
+
+private def runCase (summary : IO.Ref TestSummary) (name : String) (body : IO Unit) : IO Unit := do
+  try
+    body
+    summary.modify fun s => { s with passed := s.passed + 1 }
+  catch error =>
+    let msg := toString error
+    IO.eprintln s!"FAIL [{name}]: {msg}"
+    summary.modify fun s => {
+      s with failed := s.failed + 1, failures := s.failures.push (name, msg) }
 
 private def factorialSource : String :=
   "int factorial(int n) {\n" ++
@@ -41,7 +63,7 @@ private def remoteSource : String :=
   "int remote_add(int a, int b) { return a + b + computer(); }\n" ++
   "int main(void) { return remote_add(20, 22)@1; }\n"
 
-def main : IO Unit := do
+private def testCoreCompilerSuite : IO Unit := do
   expect (instruction .add 2 1 (operandR 0) == 0x5c80)
     "MDP v11 ADD encoding changed"
   let factorial ← expectCompile "factorial.c" factorialSource
@@ -834,4 +856,307 @@ def main : IO Unit := do
   expect (futures.words.any fun word => word.address == 0x708 &&
       word.value == integer 0)
     "node-local FUT-fault counter is missing"
-  IO.println "PASS: Lean 4 C front end, MDP v11 encoding, conditional/do-while/goto control flow, arbitrary switch labels, comma expressions, scoped declaration-form for and multiple declarators, block extern/function declarations, auto/register storage, C11 inline/_Noreturn/_Alignas/_Alignof/_Atomic/_Generic/_Thread_local, built-in C11 <stdatomic.h> generic operations and memory-order constraints, ordinary/wide/UTF-8/UTF-16/UTF-32 literals with universal character names and typed concatenation, implementation-defined multicharacter constants, packed signed/unsigned/_Bool bit-fields with initialization and masked lvalue updates, flexible array member layout/access/containment, per-node thread storage duration, seq_cst scalar/pointer atomic read-modify-write operations and masked aggregate snapshots/stores, non-evaluating generic selection with lvalue preservation, and static assertions, addressable compound literals, nested/designated initialization, and typed implicit initialization, single-evaluation prefix/postfix/compound updates, direct/indirect calls, _Bool and signed/unsigned word scalar types and promotions, word strings/address constants, local and multiword MDC aggregate parameters/results, guarded scalar/bulk MDC, division, arrays, typed object/function pointers and casts, scoped typedefs/enums, const/volatile/restrict qualifiers, aligned structs/unions, cross-file and internal linkage, static duration, and diagnostics"
+
+private def testUnsignedUpdatesAndMod : IO Unit := do
+  let incDec ← expectCompile "unsigned_inc_dec.c"
+    "unsigned int main_work(unsigned int u) { unsigned int a = u++; unsigned int b = ++u; unsigned int c = u--; unsigned int d = --u; return a + b + c + d + u; } int main(void) { return (int)main_work(0xffffffffU); }"
+  expect (incDec.broadcastWords.any fun word => word.annotation == "unsigned increment")
+    "unsigned increment did not lower via unchecked arithmetic"
+  expect (incDec.broadcastWords.any fun word => word.annotation == "unsigned decrement")
+    "unsigned decrement did not lower via unchecked arithmetic"
+  let mod64 ← expectCompile "unsigned_mod_64_512.c"
+    "int main(void) { unsigned int x = 1000U; return (int)((x % 64U) + (x % 512U)); }"
+  expect (mod64.broadcastWords.any fun word =>
+      word.annotation == "unsigned power-of-two remainder immediate" && word.value == integer 63)
+    "unsigned % 64U did not materialize 63 instead of truncating to 5-bit immediate"
+  expect (mod64.broadcastWords.any fun word =>
+      word.annotation == "unsigned power-of-two remainder immediate" && word.value == integer 511)
+    "unsigned % 512U did not materialize 511 instead of truncating to 5-bit immediate"
+
+private def testOperandImmediateAndWideFunctions : IO Unit := do
+  -- Void remote call must compare return length against -1 (0x1ffffffff), not +31.
+  let voidRemote ← match compileCWithOptions
+      "int observed; void ping(int x) { observed = x; } int main(void) { ping(42)@1; return 0; }"
+      "void_remote.c" { nodeCount := 2 } with
+    | .ok compilation => pure compilation
+    | .error error => fail s!"void_remote.c did not compile: {error}"
+  expect (voidRemote.broadcastWords.any fun word =>
+      word.annotation == "MDC return length == -1 immediate" && word.value == integer (-1))
+    "__mdc_spawn void-return check did not materialize -1"
+  expect (voidRemote.broadcastWords.any fun word =>
+      word.annotation == "application-code aligned message length immediate" &&
+      word.value == integer (-4))
+    "__mdc_code_install wormhole guard did not materialize -4"
+  -- Remote aggregate param/return with wordSize == 31 and wordSize == 36.
+  for width in [31, 36] do
+    let src :=
+      s!"struct Big \{ int w[{width}]; }; " ++
+      "struct Big echo(struct Big v) { v.w[0] += 1; return v; } " ++
+      "int main(void) { struct Big b = { 1 }; struct Big r = echo(b)@1; return r.w[0]; }"
+    let agg ← match compileCWithOptions src s!"remote_agg_{width}.c" { nodeCount := 2 } with
+      | .ok compilation => pure compilation
+      | .error error => fail s!"remote_agg_{width}.c did not compile: {error}"
+    expect (agg.broadcastWords.any fun word =>
+        word.annotation == "add aggregate MDC envelope immediate" &&
+        word.value == integer (Int.ofNat (width + 1)))
+      s!"remote aggregate width {width} did not materialize envelope length {width + 1}"
+    if width >= 32 then
+      expect (agg.broadcastWords.any fun word =>
+          word.annotation == "validate aggregate MDC return envelope width immediate" &&
+          word.value == integer (Int.ofNat width))
+        s!"__mdc_spawn did not materialize aggregate return width {width}"
+      expect (agg.broadcastWords.any fun word =>
+          word.annotation == "aggregate MDC length matches parameter width immediate" &&
+          word.value == integer (Int.ofNat width))
+        s!"__mdc_spawn did not materialize aggregate parameter width {width}"
+  -- > 32 functions: direct CALL and remote CALL to function ID >= 32, plus compact ROM.
+  let mut manySrc := ""
+  for i in [0:36] do
+    manySrc := manySrc ++ s!"int f{i}(int x) \{ return x + {i}; }\n"
+  manySrc := manySrc ++ "int main(void) { return f35(1) + f34(2)@1; }\n"
+  let many ← match compileCWithOptions manySrc "many_functions.c" { nodeCount := 2 } with
+    | .ok compilation => pure compilation
+    | .error error => fail s!"many_functions.c did not compile: {error}"
+  -- Function f35 has id == 35 -> CALL op2 = 35/32 = 1, op0 = operandImmediate (35%32 = 3).
+  expect (many.broadcastWords.any fun word =>
+      word.annotation == "call f35" &&
+      word.value == instructionPair (instruction .call 1 0 (operandImmediate 3)))
+    "direct CALL to function id 35 did not encode op2=1, op0=operandImmediate 3"
+  -- Function f34 has id == 34 -> __mdc_spawn must materialize 34.
+  expect (many.broadcastWords.any fun word =>
+      word.annotation == "MDC function id == 34 immediate" && word.value == integer 34)
+    "__mdc_spawn did not materialize function id 34"
+  -- Compact __mdc_spawn: f0..f33 are not remotely called, so they must not have dispatch arms.
+  expect (!many.broadcastWords.any fun word =>
+      word.annotation == "MDC function id == 0")
+    "__mdc_spawn emitted a dispatch arm for non-remotely-callable function f0"
+
+private def testRemoteConcurrencyAndTopology : IO Unit := do
+  -- Remote indirect call on non-power-of-two 3-node mesh (--nodes 3).
+  let indirect3 ← match compileCWithOptions
+      "typedef int (*fn_t)(int); int add_rank(int x) { return x + computer(); } int main(void) { fn_t fp = add_rank; return fp(10)@2; }"
+      "remote_indirect_3.c" { nodeCount := 3 } with
+    | .ok compilation => pure compilation
+    | .error error => fail s!"remote_indirect_3.c did not compile: {error}"
+  expect (indirect3.broadcastWords.any fun word =>
+      word.annotation == "decode remote function pointer CALL-vector index")
+    "remote indirect call on 3-node mesh did not lower function pointer decode"
+  -- Same-node embedded remote call from a priority-0 handler: must use stack mailbox and
+  -- future forcing (not 0x700 heap allocation and not busy-wait polling).
+  let selfP0 ← match compileCWithOptions
+      "int leaf(int x) { return x + 7; } int mid(int x) { return leaf(x)@0 + 1; } int main(void) { return mid(34)@0; }"
+      "self_p0_remote.c" { nodeCount := 1 } with
+    | .ok compilation => pure compilation
+    | .error error => fail s!"self_p0_remote.c did not compile: {error}"
+  expect (!selfP0.broadcastWords.any fun word =>
+      word.annotation == "allocate remote-result mailbox")
+    "embedded scalar remote call still bump-allocated heap 0x700"
+  expect (selfP0.broadcastWords.any fun word =>
+      word.annotation == "force unresolved remote result with exact EQ")
+    "embedded remote call did not use emitForceMemoryRegister for priority-0 suspension"
+  -- __mdc_future_fault TOCTOU fix: masks I := true and re-checks READTAG with resume path.
+  expect (selfP0.broadcastWords.any fun word =>
+      word.annotation == "mask dispatch during future-fault handling")
+    "__mdc_future_fault did not mask dispatch on entry"
+  expect (selfP0.broadcastWords.any fun word =>
+      word.annotation == "re-check future cell tag under I := true")
+    "__mdc_future_fault did not re-check future tag under I := true"
+  expect (selfP0.broadcastWords.any fun word =>
+      word.annotation == "resume after already-resolved FUT")
+    "__mdc_future_fault omitted already-resolved resume path"
+
+private def testFrameSpillsAndStackLimits : IO Unit := do
+  -- Unary -u on unsigned int.
+  discard <| expectCompile "unary_unsigned_neg.c"
+    "int main(void) { unsigned int u = 5U; return (int)(-u + 5U); }"
+  -- Large atomic aggregate (wordSize == 28 >= 24) exchange & compare_exchange_strong.
+  discard <| expectCompile "large_atomic_aggregate.c" <|
+    "#include <stdatomic.h>\n" ++
+    "struct Big { int w[28]; };\n" ++
+    "_Atomic(struct Big) cell;\n" ++
+    "int main(void) {\n" ++
+    "  struct Big a = { 1 }; struct Big b = { 2 }; struct Big exp = { 1 };\n" ++
+    "  atomic_store(&cell, a);\n" ++
+    "  struct Big old = atomic_exchange(&cell, b);\n" ++
+    "  int ok = atomic_compare_exchange_strong(&cell, &exp, a);\n" ++
+    "  return old.w[0] + exp.w[0] + ok;\n" ++
+    "}\n"
+  -- Nested atomic aggregate assignment.
+  discard <| expectCompile "nested_atomic_assign.c"
+    "struct P { int x; int y; }; _Atomic(struct P) a; _Atomic(struct P) b; int main(void) { struct P r = (a = (b = (struct P){3, 4})); return r.x + r.y; }"
+  -- Register aligned local + compound literal alignment.
+  discard <| expectCompile "register_aligned.c"
+    "struct Aligned { _Alignas(8) int x; int y; }; int main(void) { register struct Aligned r = { 5, 6 }; return r.x + r.y + ((struct Aligned){ 7, 8 }).x; }"
+  -- Local aggregate return > 1023 words rejected.
+  expectCompileError "oversized_local_return.c"
+    "struct TooBig { int w[1024]; }; struct TooBig make(void) { struct TooBig x; return x; } int main(void) { return 0; }"
+    "exceeds the MDP ADDR length field"
+  -- Remotely-callable function exceeding 512-word process stack rejected.
+  expectCompileError "remote_stack_overflow.c"
+    "int big(int x) { int buf[460]; buf[0] = x; return buf[0]; } int main(void) { return big(1)@1; }"
+    "exceeding the 512-word MDC process stack"
+    { nodeCount := 2 }
+  -- Unrelated direct caller should NOT be inflated by a huge-argument function.
+  let uninflated ← match compileCWithOptions
+      "struct Large { int w[300]; }; int consume(struct Large x) { return x.w[0]; } int tiny(int x) { return x + 1; } int remote_worker(int x) { return tiny(x); } int main(void) { return remote_worker(5)@1; }"
+      "uninflated_caller.c" { nodeCount := 2 } with
+    | .ok compilation => pure compilation
+    | .error error => fail s!"unrelated direct caller frame was over-inflated: {error}"
+  expect (uninflated.symbols.any fun e => e.1 == "remote_worker")
+    "remote_worker missing"
+
+private def testPointerNegativeSubscriptAndCommutative : IO Unit := do
+  let negSub ← expectCompile "neg_subscript_and_commutative.c"
+    "int main(void) { int a[4] = {10, 20, 30, 40}; int *p = a + 2; 2[a] = 35; return p[-1] + 2[a] + p[0]; }"
+  expect (negSub.broadcastWords.any fun word =>
+      word.annotation == "subscript address := A2")
+    "subscripting did not lower through emitPointerOffset capability update"
+
+private def testFrontEndFixes : IO Unit := do
+  -- B1: _Bool and register in abstract parameter lists.
+  discard <| expectCompile "bool_and_register_fnptr.c"
+    "int f(_Bool b) { return b; } int g(register int x) { return x; } int main(void) { int (*pf)(_Bool) = f; int (*pg)(register int) = g; return pf(1) + pg(2); }"
+  -- B2: trailing _Atomic qualifier after integer base.
+  discard <| expectCompile "trailing_atomic_qual.c"
+    "int _Atomic counter = 3; int main(void) { counter += 2; return counter; }"
+  -- B3: unary + preserved (non-lvalue, promotes char to int).
+  expectCompileError "unary_plus_assign.c"
+    "int main(void) { int x = 1; (+x) = 2; return x; }"
+    "not an lvalue"
+  expectCompileError "unary_plus_addr.c"
+    "int main(void) { int x = 1; return *&(+x); }"
+    "not an lvalue"
+  let unaryPlusGeneric ← expectCompile "unary_plus_generic.c"
+    "int main(void) { char c = 1; return _Generic(+c, int: 42, char: 0, default: -1); }"
+  expect (unaryPlusGeneric.broadcastWords.any fun word => word.value == integer 42)
+    "_Generic(+(char)1, ...) did not perform integer promotion to int"
+  -- B4: postfix chaining after ++/--.
+  discard <| expectCompile "postfix_chaining.c"
+    "struct S { int x; }; int f(void) { return 7; } int main(void) { struct S arr[2] = {{1}, {2}}; struct S *p = arr; int a = p++->x; int vals[2] = {3, 4}; int *q = vals; int b = q++[0]; int (*fns[2])(void) = {f, f}; int (**fp)(void) = fns; int c = (*fp++)(); return a + b + c; }"
+  -- B5: (void *)0 as null pointer constant including for function pointers.
+  discard <| expectCompile "void_ptr_null_fnptr.c"
+    "typedef int (*fn_t)(void); fn_t global_fp = (void *)0; int accept(fn_t fp) { return fp == (void *)0; } int main(void) { fn_t fp = (void *)0; fp = (void *)0; fn_t chosen = 1 ? (void *)0 : fp; return accept((void *)0) + (chosen == (void *)0) + (global_fp == (void *)0); }"
+  -- B6: external inline function with string literal.
+  match compileCSourcesWithOptions #[
+      ("inline int first_char(void) { return \"hello\"[0]; } int main(void) { return first_char(); }", "inline_str_main.c"),
+      ("int first_char(void) { return \"hello\"[0]; }", "inline_str_ext.c") ] {} with
+  | .error error => fail s!"external inline with string literal failed: {error}"
+  | .ok _ => pure ()
+  -- B7: lexically scoped struct/union/enum tags.
+  discard <| expectCompile "scoped_tags.c"
+    "int main(void) { int total = 0; { struct S { int x; }; struct S s = { 10 }; enum E { A = 1 }; total += s.x + A; } { struct S { int x; int y; }; struct S s = { 20, 30 }; enum E { B = 2 }; total += s.x + s.y + B; } return total; }"
+  expectCompileError "leaked_enum_tag.c"
+    "int main(void) { { enum E { A = 1 }; } enum E x = 0; return x; }"
+    "undeclared enum tag"
+  -- B8: constant expressions with sizeof, ?:, casts, unsigned arithmetic, array decay.
+  discard <| expectCompile "const_expr_extensions.c" <|
+    "struct Pair { int x; int y; };\n" ++
+    "_Static_assert(sizeof(struct Pair) == 2, \"sizeof in const expr\");\n" ++
+    "_Static_assert((1 ? 7 : (1 / 0)) == 7, \"ternary in const expr\");\n" ++
+    "_Static_assert((0xffffffffU + 2U) == 1U, \"unsigned wrap in const expr\");\n" ++
+    "_Static_assert(((unsigned int)-1) > 0U, \"cast in const expr\");\n" ++
+    "int table[3] = { 10, 20, 30 };\n" ++
+    "int *table_ptr = table;\n" ++
+    "int main(void) { return table_ptr[2]; }\n"
+  -- B9: save/restore pendingDeclarationSpecifiers around _Atomic(...).
+  discard <| expectCompile "atomic_pending_specifiers.c"
+    "static _Atomic(int) s = 1; _Alignas(8) _Atomic(int) a = 2; int main(void) { return s + a; }"
+  -- B10: unparenthesized sizeof x, named abstract declarators, for-init storage classes, keywords.
+  discard <| expectCompile "unparenthesized_sizeof.c"
+    "int main(void) { int a[4] = {1, 2, 3, 4}; return sizeof a + sizeof a[0]; }"
+  expectCompileError "sizeof_named_declarator.c"
+    "int main(void) { return sizeof(int x); }"
+    "not a named declarator"
+  expectCompileError "cast_named_declarator.c"
+    "int main(void) { return (int x)1; }"
+    "cannot contain a declarator identifier"
+  expectCompileError "for_static_init.c"
+    "int main(void) { for (static int i = 0; i < 1; i++) {} return 0; }"
+    "not permitted in a for-loop init declaration"
+  expectCompileError "for_typedef_init.c"
+    "int main(void) { for (typedef int T; 0; ) {} return 0; }"
+    "not permitted in a for-loop init declaration"
+  expectCompileError "for_extern_init.c"
+    "int main(void) { for (extern int x; 0; ) {} return 0; }"
+    "not permitted in a for-loop init declaration"
+  expectCompileError "keyword_as_identifier.c"
+    "int main(void) { int return = 1; return 0; }"
+    "cannot use keyword 'return'"
+  -- B12: CType.isSignedInteger .boolType == false, integerPromotion == .int.
+  expect (!CType.boolType.isSignedInteger) "CType.boolType.isSignedInteger must be false"
+  expect (CType.boolType.integerPromotion == .int) "CType.boolType.integerPromotion must be .int"
+  -- B13: Lexer #define validation, trailing comments, -1U, CRLF splice, <stdatomic.h> pos.
+  expectCompileError "define_digit_name.c"
+    "#define 123 456\nint main(void) { return 0; }"
+    "expected macro name"
+  discard <| expectCompile "define_comments_and_neg_u.c"
+    "#define A 10 // line comment\n#define B 20 /* block comment */\n#define NEG_U -1U\n_Static_assert(NEG_U == 0xffffffffU, \"-1U macro\");\nint main(void) { return A + B; }\n"
+  discard <| expectCompile "crlf_splice.c"
+    "int main(void) { return L'\\\r\nA' == L'A' && \"a\\\r\nb\"[1] == 'b'; }"
+  match lex "#include <stdatomic.h>\nint x;\n" "user.c" with
+  | .error error => fail s!"lexing <stdatomic.h> failed: {error}"
+  | .ok tokens =>
+      expect (tokens.any fun t => t.pos.file == "<stdatomic.h>" && t.pos.line == 1 && t.pos.column == 1)
+        "injected <stdatomic.h> tokens did not start at <stdatomic.h>:1:1"
+      expect (tokens.any fun t => t.pos.file == "user.c")
+        "post-include tokens lost original filename"
+  -- B14: explicit float/double and floating-point literal diagnostics.
+  for (name, source) in [
+      ("float_var.c", "float x; int main(void) { return 0; }"),
+      ("double_var.c", "double x; int main(void) { return 0; }"),
+      ("long_double_var.c", "long double x; int main(void) { return 0; }"),
+      ("float_lit_dot.c", "int main(void) { return 3.14; }"),
+      ("float_lit_leading_dot.c", "int main(void) { return .5; }"),
+      ("float_lit_exp.c", "int main(void) { return 1e3; }") ] do
+    expectCompileError name source "floating-point"
+
+private def testDiagnosticsAndEfficiency : IO Unit := do
+  -- Multi-file diagnostic reports actual filename instead of <link>.
+  match compileCSourcesWithOptions #[
+      ("int main(void) { return helper(); }", "first.c"),
+      ("int helper(void) { return undeclared_var; }", "second.c") ] {} with
+  | .ok _ => fail "multi-file error unexpectedly compiled"
+  | .error error =>
+      expect (error.file == "second.c" && (toString error).startsWith "second.c:")
+        s!"multi-file diagnostic lost filename: {error}"
+  -- Multi-file --source-map emits actual filenames.
+  let mapped ← match compileCSourcesWithOptions #[
+      ("int helper(void); int main(void) { return helper(); }", "first.c"),
+      ("int helper(void) { return 7; }", "second.c") ] { sourceMap := true } with
+    | .ok compilation => pure compilation
+    | .error error => fail s!"source-mapped multi-file failed: {error}"
+  expect (mapped.broadcastWords.any fun word => word.annotation.contains "| @source first.c:")
+    "multi-file source map omitted first.c filename"
+  expect (mapped.broadcastWords.any fun word => word.annotation.contains "| @source second.c:")
+    "multi-file source map omitted second.c filename"
+  -- Single-node non-remote program skips future forcing.
+  let single ← expectCompile "single_no_future.c"
+    "int main(void) { int x = 1; int y = 2; return x + y; }"
+  expect (!single.symbols.any fun entry => entry.1.contains ".future.inspect")
+    "single-node non-remote program emitted unnecessary future forcing"
+  -- materializeWords := false avoids allocating nodeCount * localWords.
+  let compact ← match compileCWithOptions
+      "int f(int x) { return x; } int main(void) { return f(1)@1; }"
+      "compact.c" { nodeCount := 4, materializeWords := false } with
+    | .ok compilation => pure compilation
+    | .error error => fail s!"compact compilation failed: {error}"
+  expect compact.words.isEmpty "materializeWords := false still populated compilation.words"
+  expect (!compact.broadcastWords.isEmpty && compact.nodeSpecificWords.size == 8)
+    "materializeWords := false dropped broadcast or node-specific words"
+
+def main : IO Unit := do
+  let summary ← IO.mkRef ({} : TestSummary)
+  runCase summary "core-compiler-suite" testCoreCompilerSuite
+  runCase summary "unsigned-updates-and-mod" testUnsignedUpdatesAndMod
+  runCase summary "operand-immediate-and-wide-functions" testOperandImmediateAndWideFunctions
+  runCase summary "remote-concurrency-and-topology" testRemoteConcurrencyAndTopology
+  runCase summary "frame-spills-and-stack-limits" testFrameSpillsAndStackLimits
+  runCase summary "pointer-negative-subscript-and-commutative" testPointerNegativeSubscriptAndCommutative
+  runCase summary "frontend-fixes" testFrontEndFixes
+  runCase summary "diagnostics-and-efficiency" testDiagnosticsAndEfficiency
+  let result ← summary.get
+  let total := result.passed + result.failed
+  if result.failed != 0 then
+    IO.eprintln s!"JMC TESTS FAILED: {result.failed}/{total} cases failed"
+    IO.Process.exit 1
+  IO.println s!"PASS: {result.passed}/{total} JMC test suites passed"

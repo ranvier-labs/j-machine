@@ -149,17 +149,19 @@ jmc_image = rule(
     },
 )
 
-def _image_runner_test_impl(ctx):
+def _image_test_impl(ctx):
     image = ctx.attr.image[JmcImageInfo].image
     runner = ctx.executable.runner
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    image_arg = '--image "$image"' if ctx.attr.pass_image_flag else '"$image"'
     lines = [
         "#!/usr/bin/env bash",
         "set -euo pipefail",
         "runfiles_root=\"${TEST_SRCDIR:?}/${TEST_WORKSPACE:?}\"",
         "runner=\"$runfiles_root/{}\"".format(runner.short_path),
         "image=\"$runfiles_root/{}\"".format(image.short_path),
-        "exec \"$runner\" --image \"$image\" {}".format(
+        "exec \"$runner\" {} {}".format(
+            image_arg,
             " ".join(["'{}'".format(arg.replace("'", "'\\''")) for arg in ctx.attr.runner_args]),
         ),
     ]
@@ -172,45 +174,17 @@ def _image_runner_test_impl(ctx):
         runfiles = runfiles,
     )]
 
-image_runner_test = rule(
-    implementation = _image_runner_test_impl,
-    test = True,
-    attrs = {
-        "runner_args": attr.string_list(),
-        "image": attr.label(mandatory = True, providers = [JmcImageInfo]),
-        "runner": attr.label(mandatory = True, executable = True, cfg = "target"),
-    },
-)
+def _make_image_test_rule(pass_image_flag):
+    return rule(
+        implementation = _image_test_impl,
+        test = True,
+        attrs = {
+            "runner_args": attr.string_list(),
+            "image": attr.label(mandatory = True, providers = [JmcImageInfo]),
+            "runner": attr.label(mandatory = True, executable = True, cfg = "target"),
+            "pass_image_flag": attr.bool(default = pass_image_flag),
+        },
+    )
 
-def _image_argument_test_impl(ctx):
-    image = ctx.attr.image[JmcImageInfo].image
-    runner = ctx.executable.runner
-    script = ctx.actions.declare_file(ctx.label.name + ".sh")
-    lines = [
-        "#!/usr/bin/env bash",
-        "set -euo pipefail",
-        "runfiles_root=\"${TEST_SRCDIR:?}/${TEST_WORKSPACE:?}\"",
-        "runner=\"$runfiles_root/{}\"".format(runner.short_path),
-        "image=\"$runfiles_root/{}\"".format(image.short_path),
-        "exec \"$runner\" \"$image\" {}".format(
-            " ".join(["'{}'".format(arg.replace("'", "'\\''")) for arg in ctx.attr.runner_args]),
-        ),
-    ]
-    ctx.actions.write(script, "\n".join(lines) + "\n", is_executable = True)
-    runfiles = ctx.runfiles(files = [runner, image])
-    runfiles = runfiles.merge(ctx.attr.runner[DefaultInfo].default_runfiles)
-    runfiles = runfiles.merge(ctx.attr.image[DefaultInfo].default_runfiles)
-    return [DefaultInfo(
-        executable = script,
-        runfiles = runfiles,
-    )]
-
-image_argument_test = rule(
-    implementation = _image_argument_test_impl,
-    test = True,
-    attrs = {
-        "runner_args": attr.string_list(),
-        "image": attr.label(mandatory = True, providers = [JmcImageInfo]),
-        "runner": attr.label(mandatory = True, executable = True, cfg = "target"),
-    },
-)
+image_runner_test = _make_image_test_rule(True)
+image_argument_test = _make_image_test_rule(False)

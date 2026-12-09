@@ -174,7 +174,7 @@ _PROGRAMS = [
     _program("stdatomic", 200000, 200000,
              ["0:300", "0:804", "0:805", "0:806", "0:807", "0:808", "0:809"],
              ["0:300:1000000a0", "0:804:10000000f", "0:805:100000001",
-              "0:806:300200404", "0:807:100000008", "0:808:100000009",
+              "0:806:300200403", "0:807:100000008", "0:808:100000009",
               "0:809:100000001"]),
     _program("generic_selection", 100000, 200000,
              ["0:300", "0:800"],
@@ -205,8 +205,8 @@ _PROGRAMS = [
              ["0:300", "1:800", "0:705", "0:707", "1:704", "1:706",
               "1:30000", "1:307b8"],
              ["0:300:100000462", "1:800:100000002", "0:705:100000001",
-              "0:707:100000002", "1:704:100000001", "1:706:100000002",
-              "1:30000:c30180000", "1:307b8:c70040000"],
+              "0:707:100000003", "1:704:100000001", "1:706:100000003",
+              "1:30000:c30180000", "1:307b8:d90020000"],
              compiler_args = ["--nodes", "2", "--distributed-code"], nodes = 2),
     _program("historical_factorial", 1000000, 1000000,
              ["0:300", "0:708", "1:708", "0:702", "1:702"],
@@ -219,20 +219,26 @@ _PROGRAMS = [
               "0:802:100000005", "1:800:100000004", "1:801:100000004",
               "1:802:100000000"],
              compiler_args = ["--nodes", "2", "--distributed-code"], nodes = 2),
-    _program("historical_producer_one_way", 1000000, 500000,
+    _program("historical_producer_one_way", 1000000, 700000,
              ["0:300", "1:800", "1:801", "1:802"],
              ["0:300:100000000", "1:800:100000028", "1:801:100000001",
               "1:802:100000460"],
-             compiler_args = ["--nodes", "2", "--broadcast-image"], nodes = 2),
+             compiler_args = ["--nodes", "2", "--broadcast-image"], nodes = 2,
+             rtl_extra = ["--stop-when", "1:801:100000001"]),
     _program("historical_producer_two_way", 1000000, 500000,
              ["0:300", "0:800", "0:801", "1:802", "1:803", "0:705",
               "0:707", "1:704", "1:706", "0:708", "0:702", "1:702", "1:703"],
              ["0:300:100000000", "0:800:100000002", "0:801:100000000",
               "1:802:100000010", "1:803:1000001c0", "0:705:100000001",
               "0:707:100000002", "1:704:100000001", "1:706:100000002",
-              "0:708:10000000e", "0:702:100010000", "1:702:100010000",
+              "0:708:10000000f", "0:702:100010000", "1:702:100010000",
               "1:703:100010200"],
-             compiler_args = ["--nodes", "2", "--distributed-code"], nodes = 2),
+             compiler_args = ["--nodes", "2", "--distributed-code"], nodes = 2,
+             rtl_expects = ["0:300:100000000", "0:800:100000002", "0:801:100000000",
+                            "1:802:100000010", "1:803:1000001c0", "0:705:100000001",
+                            "0:707:100000002", "1:704:100000001", "1:706:100000002",
+                            "0:708:10000000e", "0:702:100010000", "1:702:100010000",
+                            "1:703:100010200"]),
 ]
 
 _DIRICHLET_CHECKS = _checks(
@@ -379,6 +385,7 @@ def define_program_targets(
         runner = golden_runner,
         runner_args = [
             "--nodes", "512", "--events", "60000000",
+            "--stop-when", "0:300:10000021b",
             "--status", "0", "--status", "511",
         ] + _MESH512_CHECKS,
         size = "enormous",
@@ -403,12 +410,102 @@ def define_program_targets(
         runner = golden_runner,
         runner_args = [
             "--nodes", "512", "--events", "1800000000",
+            "--stop-when", "0:300:100000000",
+            "--stop-when", "0:802:100000005",
+            "--stop-when", "0:702:100010000",
+            "--stop-when", "511:702:100010000",
             "--status", "0", "--status", "256", "--status", "511",
         ] + _HISTORICAL512_CHECKS,
         size = "enormous",
         tags = ["manual", "long"],
         timeout = "eternal",
     )
+
+    jmc_image(
+        name = "rule110",
+        compiler = compiler,
+        srcs = ["examples/rule110.c"],
+    )
+    jmc_image(
+        name = "distributed_mandelbrot",
+        compiler = compiler,
+        compiler_args = ["--nodes", "4", "--mesh", "2x2x1", "--broadcast-image"],
+        srcs = ["examples/distributed_mandelbrot.c"],
+    )
+    jmc_image(
+        name = "message_hotspot",
+        compiler = compiler,
+        compiler_args = ["--nodes", "16", "--mesh", "4x4x1", "--broadcast-image"],
+        srcs = ["examples/message_hotspot.c"],
+    )
+    jmc_image(
+        name = "life16",
+        compiler = compiler,
+        compiler_args = ["--nodes", "16", "--mesh", "4x4x1", "--broadcast-image"],
+        srcs = ["examples/life16.c"],
+    )
+    jmc_image(
+        name = "heat16",
+        compiler = compiler,
+        compiler_args = ["--nodes", "16", "--mesh", "4x4x1", "--broadcast-image"],
+        srcs = ["examples/heat16.c"],
+    )
+    jmc_image(
+        name = "mesh_rainbow",
+        compiler = compiler,
+        compiler_args = ["--nodes", "512", "--mesh", "8x8x8", "--distributed-code"],
+        srcs = ["examples/mesh_rainbow.c"],
+    )
+    images.extend([
+        ":rule110",
+        ":distributed_mandelbrot",
+        ":message_hotspot",
+        ":life16",
+        ":heat16",
+        ":mesh_rainbow",
+    ])
+
+    image_runner_test(
+        name = "rule110_golden_test",
+        image = ":rule110",
+        runner = golden_runner,
+        runner_args = ["--events", "2000000"] + _checks(
+            ["0:300", "0:802"],
+            ["0:300:100000018", "0:802:100000018"],
+        ),
+        size = "medium",
+    )
+    image_runner_test(
+        name = "distributed_mandelbrot_golden_test",
+        image = ":distributed_mandelbrot",
+        runner = golden_runner,
+        runner_args = ["--nodes", "4", "--events", "6000000"] + _checks(
+            ["0:300", "0:802", "1:802", "2:802", "3:802"],
+            ["0:300:100000400", "0:802:100000001", "1:802:100000001",
+             "2:802:100000001", "3:802:100000001"],
+        ),
+        size = "medium",
+    )
+    image_runner_test(
+        name = "message_hotspot_golden_test",
+        image = ":message_hotspot",
+        runner = golden_runner,
+        runner_args = ["--nodes", "16", "--events", "2000000"] + _checks(
+            ["0:300", "5:802"],
+            ["0:300:100000020", "5:802:100000020"],
+        ),
+        size = "medium",
+    )
+    golden_tests.extend([
+        ":rule110_golden_test",
+        ":distributed_mandelbrot_golden_test",
+        ":message_hotspot_golden_test",
+    ])
+    generated_tests.extend([
+        ":rule110_golden_test",
+        ":distributed_mandelbrot_golden_test",
+        ":message_hotspot_golden_test",
+    ])
 
     native.filegroup(name = "images", srcs = images)
     native.test_suite(name = "golden_image_tests", tests = golden_tests)

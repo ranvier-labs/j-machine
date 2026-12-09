@@ -1,22 +1,26 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
 load(":programs.bzl", "define_program_targets")
 load("//tools:j_machine_rules.bzl", "lake_executable", "lake_package")
 
 package(default_visibility = ["//visibility:public"])
 
+_COMPILER_LIB_SRCS = [
+    "JMachineC.lean",
+    "lake-manifest.json",
+    "lakefile.toml",
+    "lean-toolchain",
+] + glob(["JMachineC/*.lean"])
+
 lake_package(
     name = "compiler_package",
-    srcs = glob([
-        "*.lean",
-        "JMachineC/*.lean",
-    ]) + [
-        "lake-manifest.json",
-        "lakefile.toml",
-        "lean-toolchain",
-    ],
-    targets = [
-        "jmc",
-        "jmc-tests",
-    ],
+    srcs = _COMPILER_LIB_SRCS + ["Main.lean"],
+    targets = ["jmc"],
+)
+
+lake_package(
+    name = "compiler_test_package",
+    srcs = _COMPILER_LIB_SRCS + ["Test.lean"],
+    targets = ["jmc-tests"],
 )
 
 lake_executable(
@@ -28,9 +32,27 @@ lake_executable(
 
 lake_executable(
     name = "jmc_test",
-    package = ":compiler_package",
+    package = ":compiler_test_package",
     binary = "jmc-tests",
     test = True,
 )
 
 define_program_targets()
+
+cc_test(
+    name = "c_differential_test",
+    size = "medium",
+    srcs = ["differential_test.cpp"],
+    copts = [
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Werror",
+    ],
+    data = [":jmc"],
+    deps = [
+        "//:image_io",
+        "//:mdp_golden",
+    ],
+)

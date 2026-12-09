@@ -12,9 +12,10 @@ private structure Options where
   meshZ : Nat := 0
   broadcastImage : Bool := false
   distributedCode : Bool := false
+  sourceMap : Bool := false
 
 private def usage : String :=
-  "usage: jmc INPUT.c [INPUT2.c ...] -o OUTPUT.image [--listing OUTPUT.lst] [--nodes N] [--mesh XxYxZ] [--broadcast-image|--distributed-code]\n"
+  "usage: jmc INPUT.c [INPUT2.c ...] -o OUTPUT.image [--listing OUTPUT.lst] [--nodes N] [--mesh XxYxZ] [--broadcast-image|--distributed-code] [--source-map]\n"
 
 private def parseNat (text description : String) : Except String Nat :=
   match text.toNat? with
@@ -41,10 +42,14 @@ private def parseArgs : List String → Except String Options
             if options.broadcastImage && options.distributedCode then
               throw "--broadcast-image and --distributed-code are mutually exclusive"
             pure options
+        | ["-o"] => throw "missing argument for -o"
         | "-o" :: path :: tail => loop tail { options with output := some path }
+        | ["--listing"] => throw "missing argument for --listing"
         | "--listing" :: path :: tail => loop tail { options with listing := some path }
+        | ["--nodes"] => throw "missing argument for --nodes"
         | "--nodes" :: count :: tail =>
             loop tail { options with nodes := ← parseNat count "node count" }
+        | ["--mesh"] => throw "missing argument for --mesh"
         | "--mesh" :: topology :: tail =>
             let (x, y, z) ← parseMesh topology
             loop tail { options with meshX := x, meshY := y, meshZ := z }
@@ -52,6 +57,8 @@ private def parseArgs : List String → Except String Options
             loop tail { options with broadcastImage := true }
         | "--distributed-code" :: tail =>
             loop tail { options with distributedCode := true }
+        | "--source-map" :: tail =>
+            loop tail { options with sourceMap := true }
         | "-h" :: _ => throw usage
         | "--help" :: _ => throw usage
         | argument :: tail =>
@@ -73,12 +80,15 @@ def main (args : List String) : IO UInt32 := do
   let codePlacement :=
     if options.distributedCode then CodePlacement.distributedHome
     else CodePlacement.replicated
+  let materializeWords := !options.broadcastImage && !options.distributedCode
   match compileCSourcesWithOptions sources {
       nodeCount := options.nodes
       meshX := options.meshX
       meshY := options.meshY
       meshZ := options.meshZ
-      codePlacement } with
+      codePlacement
+      sourceMap := options.sourceMap
+      materializeWords } with
   | .error error => IO.eprintln s!"jmc: {error}"; pure 1
   | .ok compilation =>
       try
@@ -89,7 +99,10 @@ def main (args : List String) : IO UInt32 := do
         match options.listing with
         | some path => IO.FS.writeFile path compilation.listing
         | none => pure ()
-        IO.println s!"compiled {options.inputs.size} translation unit(s): {compilation.words.size} image words, result at 0x{MDP.toHex 5 compilation.resultAddress}"
+        let reportedWords :=
+          if materializeWords then compilation.words.size
+          else compilation.broadcastWords.size + compilation.nodeSpecificWords.size
+        IO.println s!"compiled {options.inputs.size} translation unit(s): {reportedWords} image words, result at 0x{MDP.toHex 5 compilation.resultAddress}"
         pure 0
       catch error =>
         IO.eprintln s!"jmc: cannot write output: {error}"

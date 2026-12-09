@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bazel:
+    name: Bazel build, lint & test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Bazelisk
+        uses: bazel-contrib/setup-bazel@0.15.0
+        with:
+          bazelisk-cache: true
+          disk-cache: ${{ github.workflow }}-${{ runner.os }}
+          repository-cache: true
+
+      - name: Run core tests (golden, compiler, RTL, FPU, F2)
+        run: bazel test //:tests --test_output=errors
+
+      - name: Run Verilator RTL lint
+        run: bazel build --config=rtl-lint //sim:j_machine_verilator_rtl
+
+      - name: Build AWS F2 CL bundle
+        run: bazel build //aws_f2:cl_bundle
+
+  web-unit-tests:
+    name: Web workbench pure-JS unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run pure-JS web unit tests
+        run: |
+          node --test \
+            web/tests/workspace.test.mjs \
+            web/tests/keyboard.test.mjs \
+            web/tests/documentation.test.mjs \
+            web/tests/parts.test.mjs \
+            web/tests/workbench_fixes.test.mjs

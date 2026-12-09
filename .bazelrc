@@ -1,4 +1,6 @@
+common --enable_platform_specific_config
 build --compilation_mode=opt
+build:macos --macos_minimum_os=15.0
 
 build:rtl-lint --aspects=@rules_verilator//verilator:defs.bzl%verilator_lint_aspect
 build:rtl-lint --output_groups=verilator_lint_checks

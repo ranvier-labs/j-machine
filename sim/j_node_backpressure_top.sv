@@ -40,8 +40,12 @@ module j_node_backpressure_top (
   logic [MDP_ROW_WIDTH-1:0] qrb_write_data;
   logic [MDP_ROW_WORDS-1:0] qrb_write_enable;
   logic [J_PRIORITIES-1:0] network_tx_ready;
+  /* verilator lint_off UNUSEDSIGNAL */
   logic [J_PRIORITIES-1:0][J_FLIT_WIDTH-1:0] network_tx_flit;
   logic [J_PRIORITIES-1:0] network_rx_ready;
+  logic debug_fetch;
+  logic [7:0][MDP_WORD_WIDTH-1:0] debug_registers;
+  /* verilator lint_on UNUSEDSIGNAL */
 
   assign network_tx_ready = block_network ? '0 : '1;
 
@@ -82,12 +86,15 @@ module j_node_backpressure_top (
     .retired_instructions,
     .debug_current_ip,
     .debug_r0,
+    .debug_fetch,
+    .debug_registers,
     .queue_pending,
     .queue_full
   );
 
   mdp_memory_sim memory (
     .clk,
+    .reset,
     .cpu_request_valid(memory_request_valid),
     .cpu_request_ready(memory_request_ready),
     .cpu_request_write(memory_request_write),

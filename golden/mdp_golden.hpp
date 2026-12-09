@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -243,6 +244,17 @@ struct NodeView {
   bool catastrophe = false;
 };
 
+struct MmioHandler {
+  std::function<Word(std::size_t node, std::uint32_t address)> read;
+  std::function<void(std::size_t node, std::uint32_t address, Word value)> write;
+};
+
+struct MmioRegion {
+  std::uint32_t base = 0;
+  std::uint32_t size = 0;
+  MmioHandler handler;
+};
+
 class Machine {
  public:
   explicit Machine(std::size_t nodeCount);
@@ -257,10 +269,24 @@ class Machine {
   void reset();
 
   void loaderWrite(std::size_t node, std::uint32_t address, Word value);
+  void writeCommonWord(std::uint32_t address, Word value);
   Word readMemory(std::size_t node, std::uint32_t address) const;
   void writeMemory(std::size_t node, std::uint32_t address, Word value);
   void setExternalInterrupt(std::size_t node, bool asserted);
   void setDramError(std::size_t node, bool enabled, std::uint32_t address);
+
+  // Attach an optional MMIO handler for architectural reads/writes in
+  // [base, base + size) across all nodes or on a single node. Attached regions
+  // are retained across reset(), matching hardware bus attachment.
+  void attachMmio(std::uint32_t base, std::uint32_t size, MmioHandler handler);
+  void attachMmio(std::size_t node, std::uint32_t base, std::uint32_t size,
+                  MmioHandler handler);
+  void attachMmio(MmioRegion region);
+  void attachMmio(std::size_t node, MmioRegion region);
+  void clearMmio();
+
+  void setTracingEnabled(bool enabled);
+  bool tracingEnabled() const;
 
   // Advance one node by one architectural event, in round-robin node order.
   // Constants, instructions, message dispatches, faults, and suspends are each

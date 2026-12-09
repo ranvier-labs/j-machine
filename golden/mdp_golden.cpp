@@ -1,8 +1,8 @@
 #include "mdp_golden.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <stdexcept>
-#include <unordered_map>
 #include <utility>
 
 namespace jmachine {
@@ -14,17 +14,15 @@ constexpr std::size_t kPriorities = 2;
 constexpr std::size_t kBackground = 2;
 constexpr std::size_t kMemoryWords = std::size_t{1} << 20;
 constexpr std::size_t kMemoryPageWords = 256;
+constexpr std::size_t kMemoryPages = kMemoryWords / kMemoryPageWords;
 
 class PagedMemory {
  public:
   using Page = std::array<Word, kMemoryPageWords>;
 
-  Word operator[](std::uint32_t addressValue) const {
-    return read(addressValue);
-  }
-
-  Word& operator[](std::uint32_t addressValue) {
-    return writeReference(addressValue);
+  Word read(std::uint32_t addressValue) const {
+    const auto& entry = pages_[addressValue >> 8];
+    return entry ? (*entry)[addressValue & 0xffu] : nil();
   }
 
   Word at(std::uint32_t addressValue) const {
@@ -32,9 +30,32 @@ class PagedMemory {
     return read(addressValue);
   }
 
-  Word& at(std::uint32_t addressValue) {
+  bool write(std::uint32_t addressValue, Word value) {
     checkAddress(addressValue);
-    return writeReference(addressValue);
+    const std::uint32_t pageIndex = addressValue >> 8;
+    const std::uint32_t offset = addressValue & 0xffu;
+    auto& entry = pages_[pageIndex];
+    bool diverged = false;
+    if (!entry) {
+      if (value == nil()) return false;
+      entry = std::make_shared<Page>();
+      entry->fill(nil());
+      diverged = true;
+    } else if (entry.use_count() > 1) {
+      if ((*entry)[offset] == value) return false;
+      entry = std::make_shared<Page>(*entry);
+      diverged = true;
+    }
+    (*entry)[offset] = value;
+    return diverged;
+  }
+
+  const std::shared_ptr<Page>& page(std::uint32_t pageIndex) const {
+    return pages_[pageIndex];
+  }
+
+  void setPage(std::uint32_t pageIndex, const std::shared_ptr<Page>& shared) {
+    pages_[pageIndex] = shared;
   }
 
  private:
@@ -44,18 +65,7 @@ class PagedMemory {
     }
   }
 
-  Word read(std::uint32_t addressValue) const {
-    const auto page = pages_.find(addressValue / kMemoryPageWords);
-    if (page == pages_.end()) return nil();
-    return page->second[addressValue % kMemoryPageWords];
-  }
-
-  Word& writeReference(std::uint32_t addressValue) {
-    checkAddress(addressValue);
-    return pages_[addressValue / kMemoryPageWords][addressValue % kMemoryPageWords];
-  }
-
-  std::unordered_map<std::uint32_t, Page> pages_;
+  std::array<std::shared_ptr<Page>, kMemoryPages> pages_{};
 };
 
 constexpr bool bit(std::uint32_t value, unsigned index) {
@@ -99,6 +109,15 @@ constexpr std::uint32_t align4(std::uint32_t value) {
   return (value + 3u) & ~3u;
 }
 
+constexpr std::uint32_t queueCapacity(Word qbmWord) {
+  const std::uint32_t raw = std::uint32_t{length(qbmWord)} + 1u;
+  return raw > 1020u ? 1020u : raw;
+}
+
+constexpr bool isRomAddress(std::uint32_t addressValue) {
+  return addressValue >= 0x1000u && addressValue <= 0x1fffu;
+}
+
 constexpr Word updateAddressFields(Word original, std::uint32_t newBase,
                                    std::uint16_t newLength) {
   const std::uint32_t preserved = data(original) & 0xc000'0000u;
@@ -125,7 +144,8 @@ constexpr Fault typeFaultFor(Word value) {
 
 constexpr std::uint32_t arithmeticShift(std::uint32_t value,
                                         std::int32_t amount) {
-  if (amount >= 32 || amount <= -32) {
+  if (amount >= 32) return 0u;
+  if (amount <= -32) {
     return (value & 0x8000'0000u) ? 0xffff'ffffu : 0u;
   }
   if (amount < 0) {
@@ -186,8 +206,15 @@ struct Machine::Impl {
     std::vector<Word> words;
   };
 
+  struct MmioBinding {
+    std::uint32_t base = 0;
+    std::uint32_t end = 0;
+    std::shared_ptr<MmioHandler> handler;
+  };
+
   struct Node {
     PagedMemory memory;
+    std::vector<MmioBinding> mmioRegions;
     std::array<Context, kContexts> context{};
     std::array<std::array<Word, 4>, kPriorities> id{};
     std::array<Word, kPriorities> fir{};
@@ -250,10 +277,128 @@ struct Machine::Impl {
     reset();
   }
 
+  static constexpr std::size_t kNoNode = static_cast<std::size_t>(-1);
+  static constexpr std::size_t kNnrTableSize = 65536;
+
   std::vector<Node> nodes;
+  std::array<std::shared_ptr<PagedMemory::Page>, kMemoryPages> commonPages_{};
+  std::bitset<kMemoryPages> pageHasDivergedNode_{};
+  std::array<std::size_t, kNnrTableSize> nnrOwner_{};
+  std::array<std::uint32_t, kNnrTableSize> nnrCount_{};
   std::vector<TraceEvent> trace;
+  bool tracingEnabled = true;
   std::size_t roundRobin = 0;
   std::uint64_t sequence = 0;
+
+  static void validateMmioRange(std::uint32_t baseAddress, std::uint32_t size) {
+    if (size == 0) {
+      throw std::invalid_argument("MMIO region size must be non-zero");
+    }
+    if (baseAddress >= kMemoryWords
+        || std::uint64_t{baseAddress} + std::uint64_t{size} > kMemoryWords) {
+      throw std::invalid_argument("MMIO region exceeds 20-bit address space");
+    }
+  }
+
+  static const MmioBinding* findMmio(const Node& node,
+                                     std::uint32_t addressValue) {
+    if (node.mmioRegions.empty()) return nullptr;
+    for (auto it = node.mmioRegions.rbegin(); it != node.mmioRegions.rend();
+         ++it) {
+      if (addressValue >= it->base && addressValue < it->end) {
+        return &(*it);
+      }
+    }
+    return nullptr;
+  }
+
+  Word readArchitecturalMemory(std::size_t nodeIndex, const Node& node,
+                               std::uint32_t addressValue) const {
+    const std::uint32_t masked = addressValue & kAddressMask;
+    if (const MmioBinding* binding = findMmio(node, masked)) {
+      if (binding->handler && binding->handler->read) {
+        return binding->handler->read(nodeIndex, masked) & kWordMask;
+      }
+      return nil();
+    }
+    return node.memory.read(masked);
+  }
+
+  void writeArchitecturalMemory(std::size_t nodeIndex, Node& node,
+                                std::uint32_t addressValue, Word value) {
+    const std::uint32_t masked = addressValue & kAddressMask;
+    const Word maskedValue = value & kWordMask;
+    if (const MmioBinding* binding = findMmio(node, masked)) {
+      if (binding->handler && binding->handler->write) {
+        binding->handler->write(nodeIndex, masked, maskedValue);
+      }
+      return;
+    }
+    writeNodeMemory(node, masked, maskedValue);
+  }
+
+  void writeNodeMemory(Node& node, std::uint32_t addressValue, Word value) {
+    const std::uint32_t masked = addressValue & kAddressMask;
+    if (node.memory.write(masked, value & kWordMask)) {
+      pageHasDivergedNode_.set(masked >> 8);
+    }
+  }
+
+  void writeCommonWord(std::uint32_t addressValue, Word value) {
+    const std::uint32_t masked = addressValue & kAddressMask;
+    const Word maskedValue = value & kWordMask;
+    const std::uint32_t pageIndex = masked >> 8;
+    const std::uint32_t offset = masked & 0xffu;
+    auto& common = commonPages_[pageIndex];
+    if (!common) {
+      if (maskedValue == nil() && !pageHasDivergedNode_.test(pageIndex)) return;
+      common = std::make_shared<PagedMemory::Page>();
+      common->fill(nil());
+      (*common)[offset] = maskedValue;
+      for (auto& node : nodes) {
+        if (!node.memory.page(pageIndex)) {
+          node.memory.setPage(pageIndex, common);
+        } else {
+          node.memory.write(masked, maskedValue);
+        }
+      }
+      return;
+    }
+    (*common)[offset] = maskedValue;
+    if (pageHasDivergedNode_.test(pageIndex)) {
+      for (auto& node : nodes) {
+        if (node.memory.page(pageIndex) != common) {
+          node.memory.write(masked, maskedValue);
+        }
+      }
+    }
+  }
+
+  void setNodeNnr(std::size_t nodeIndex, std::uint32_t newValue) {
+    Node& node = nodes[nodeIndex];
+    const std::uint16_t oldKey = static_cast<std::uint16_t>(node.nnr);
+    const std::uint16_t newKey = static_cast<std::uint16_t>(newValue);
+    node.nnr = newValue;
+    if (oldKey == newKey) return;
+    if (nnrCount_[oldKey] > 0) {
+      --nnrCount_[oldKey];
+      if (nnrCount_[oldKey] == 0) {
+        nnrOwner_[oldKey] = kNoNode;
+      } else if (nnrOwner_[oldKey] == nodeIndex) {
+        nnrOwner_[oldKey] = kNoNode;
+        for (std::size_t idx = nodeIndex + 1; idx < nodes.size(); ++idx) {
+          if (static_cast<std::uint16_t>(nodes[idx].nnr) == oldKey) {
+            nnrOwner_[oldKey] = idx;
+            break;
+          }
+        }
+      }
+    }
+    ++nnrCount_[newKey];
+    if (nnrOwner_[newKey] == kNoNode || nodeIndex < nnrOwner_[newKey]) {
+      nnrOwner_[newKey] = nodeIndex;
+    }
+  }
 
   void resetNode(Node& node) {
     for (std::size_t context = 0; context < kContexts; ++context) {
@@ -295,6 +440,10 @@ struct Machine::Impl {
 
   void reset() {
     for (auto& node : nodes) resetNode(node);
+    nnrOwner_.fill(kNoNode);
+    nnrCount_.fill(0);
+    nnrOwner_[0] = 0;
+    nnrCount_[0] = static_cast<std::uint32_t>(nodes.size());
     roundRobin = 0;
     sequence = 0;
     trace.clear();
@@ -310,7 +459,7 @@ struct Machine::Impl {
 
   bool queueFull(const Node& node, bool priority) const {
     return std::uint32_t{length(node.qhl[priority])}
-        >= std::uint32_t{length(node.qbm[priority])} + 1u;
+        >= queueCapacity(node.qbm[priority]);
   }
 
   bool dramError(const Node& node, std::uint32_t addressValue) const {
@@ -323,6 +472,7 @@ struct Machine::Impl {
                    Fault faultValue = Fault::Catastrophe,
                    std::uint32_t addressValue = 0, Word value = nil(),
                    std::string detail = {}) {
+    if (!tracingEnabled) return;
     trace.push_back(TraceEvent{++sequence, nodeIndex, kind, ipValue,
                                instructionValue, faultValue, addressValue,
                                value, std::move(detail)});
@@ -463,7 +613,7 @@ struct Machine::Impl {
     }
   }
 
-  bool writeSpecial(Node& node, const Execution& execution,
+  bool writeSpecial(std::size_t nodeIndex, Node& node, const Execution& execution,
                     std::uint8_t encoded, Word value) {
     const std::size_t selectedContext = registerModeContext(
         execution, bit(encoded, 6), bit(encoded, 5));
@@ -498,7 +648,7 @@ struct Machine::Impl {
       case 0x11: node.qhl[selectedPriority] = value; return true;
       case 0x12: node.context[selectedContext].ip = value; return true;
       case 0x13: node.tbm = value; return true;
-      case 0x14: node.nnr = data(value); return true;
+      case 0x14: setNodeNnr(nodeIndex, data(value)); return true;
       case 0x15: return false;
       case 0x18: node.priority = bit(data(value), 0); return true;
       case 0x19: node.background = bit(data(value), 0); return true;
@@ -524,7 +674,8 @@ struct Machine::Impl {
     }
   }
 
-  Operand decodeOperand(Node& node, const Execution& execution) {
+  Operand decodeOperand(std::size_t nodeIndex, Node& node,
+                        const Execution& execution) {
     Operand result;
     const std::uint8_t op0 = execution.op0;
     std::uint8_t extension = 0;
@@ -645,15 +796,17 @@ struct Machine::Impl {
                                    execution.priority);
     }
     result.address &= kAddressMask;
-    node.mar = result.address;
+    if (execution.opcode != Opcode::Translate
+        && execution.opcode != Opcode::Probe) {
+      node.mar = result.address;
+    }
     if (execution.opcode != Opcode::Write
         && execution.opcode != Opcode::Translate
         && execution.opcode != Opcode::Probe) {
+      result.value = readArchitecturalMemory(nodeIndex, node, result.address);
       if (dramError(node, result.address)) {
         result.faulted = true;
         result.fault = Fault::DramError;
-      } else {
-        result.value = node.memory[result.address];
       }
     }
     return result;
@@ -678,20 +831,16 @@ struct Machine::Impl {
   }
 
   bool deliverMessage(std::size_t senderIndex, const Execution& execution,
-                      SendBuilder& builder) {
+                      const SendBuilder& builder) {
     if (builder.words.empty()) return false;
-    const auto destinationIterator = std::find_if(
-        nodes.begin(), nodes.end(), [&](const Node& candidate) {
-          return static_cast<std::uint16_t>(candidate.nnr) == builder.destination;
-        });
-    if (destinationIterator == nodes.end()) return false;
-    const std::size_t destinationIndex = static_cast<std::size_t>(
-        std::distance(nodes.begin(), destinationIterator));
-    Node& destination = *destinationIterator;
+    const std::size_t destinationIndex = nnrOwner_[builder.destination];
+    if (destinationIndex == kNoNode) return false;
+    Node& destination = nodes[destinationIndex];
     const bool priority = builder.priority;
+    if (bit(data(destination.qbm[priority]), 30)) return false;
     const std::uint32_t allocated = align4(
         static_cast<std::uint32_t>(builder.words.size()));
-    const std::uint32_t capacity = std::uint32_t{length(destination.qbm[priority])} + 1u;
+    const std::uint32_t capacity = queueCapacity(destination.qbm[priority]);
     const std::uint32_t occupancy = length(destination.qhl[priority]);
     if (occupancy + allocated > capacity) return false;
     const std::uint32_t queueBase = base(destination.qbm[priority]);
@@ -700,18 +849,20 @@ struct Machine::Impl {
         | ((base(destination.qhl[priority]) + occupancy) & mask);
     for (std::uint32_t index = 0; index < allocated; ++index) {
       const std::uint32_t location = queueBase | ((tail + index) & mask);
-      destination.memory[location] = index < builder.words.size()
-          ? builder.words[index] : nil();
+      writeNodeMemory(destination, location,
+                      index < builder.words.size() ? builder.words[index] : nil());
     }
     destination.qhl[priority] = updateAddressFields(
         destination.qhl[priority], base(destination.qhl[priority]),
         static_cast<std::uint16_t>(occupancy + allocated));
-    appendTrace(senderIndex, TraceKind::Send, execution.instructionIp,
-                execution.instruction, Fault::Catastrophe,
-                static_cast<std::uint32_t>(destinationIndex),
-                builder.words.front(),
-                "priority=" + std::to_string(priority)
-                    + " words=" + std::to_string(builder.words.size()));
+    if (tracingEnabled) {
+      appendTrace(senderIndex, TraceKind::Send, execution.instructionIp,
+                  execution.instruction, Fault::Catastrophe,
+                  static_cast<std::uint32_t>(destinationIndex),
+                  builder.words.front(),
+                  "priority=" + std::to_string(priority)
+                      + " words=" + std::to_string(builder.words.size()));
+    }
     return true;
   }
 
@@ -723,20 +874,23 @@ struct Machine::Impl {
                       || execution.opcode == Opcode::Send2End;
     const std::array<Word, 2> offered{execution.operand.value, execution.rs};
     const unsigned count = sendTwo ? 2u : 1u;
+    SendBuilder staged = node.send;
     for (unsigned index = 0; index < count; ++index) {
-      if (!node.send.active) {
-        node.send.active = true;
-        node.send.destination = static_cast<std::uint16_t>(data(offered[index]));
-        node.send.priority = (execution.op2 & 1u) != 0;
-        node.send.words.clear();
+      if (!staged.active) {
+        staged.active = true;
+        staged.destination = static_cast<std::uint16_t>(data(offered[index]));
+        staged.priority = (execution.op2 & 1u) != 0;
+        staged.words.clear();
         if (sendEnd && count == 1) return false;
       } else {
-        node.send.words.push_back(offered[index]);
+        staged.words.push_back(offered[index]);
       }
     }
     if (sendEnd) {
-      if (!deliverMessage(nodeIndex, execution, node.send)) return false;
+      if (!deliverMessage(nodeIndex, execution, staged)) return false;
       node.send = {};
+    } else {
+      node.send = std::move(staged);
     }
     node.interruptMask = !sendEnd;
     return true;
@@ -745,7 +899,7 @@ struct Machine::Impl {
   bool dispatch(std::size_t nodeIndex, bool priority) {
     Node& node = nodes[nodeIndex];
     const std::uint32_t head = base(node.qhl[priority]);
-    const Word header = node.memory[head];
+    const Word header = node.memory.read(head);
     Execution execution;
     execution.context = std::size_t{priority};
     execution.priority = priority;
@@ -766,9 +920,11 @@ struct Machine::Impl {
     node.context[priority].a[3] = address(false, false, head, length(header));
     node.context[priority].ip = instructionPointer(
         bit(data(header), 31), bit(data(header), 30), base(header), false, true);
-    appendTrace(nodeIndex, TraceKind::Dispatch, node.context[priority].ip,
-                0, Fault::Catastrophe, head, header,
-                "priority=" + std::to_string(priority));
+    if (tracingEnabled) {
+      appendTrace(nodeIndex, TraceKind::Dispatch, node.context[priority].ip,
+                  0, Fault::Catastrophe, head, header,
+                  "priority=" + std::to_string(priority));
+    }
     return true;
   }
 
@@ -786,7 +942,7 @@ struct Machine::Impl {
     if (length(node.qhl[priority]) < allocated) {
       raiseFault(nodeIndex, execution, Fault::Early,
                  execution.operand.value, execution.rs, true);
-      return false;
+      return true;
     }
     const std::uint32_t nextHead = base(node.qbm[priority])
         | ((base(node.qhl[priority]) + allocated)
@@ -809,7 +965,7 @@ struct Machine::Impl {
 
   bool execute(std::size_t nodeIndex, Execution execution) {
     Node& node = nodes[nodeIndex];
-    execution.operand = decodeOperand(node, execution);
+    execution.operand = decodeOperand(nodeIndex, node, execution);
     if (execution.operand.faulted) {
       raiseFault(nodeIndex, execution, execution.operand.fault,
                  execution.operand.value, execution.rs, true);
@@ -844,9 +1000,9 @@ struct Machine::Impl {
           fault(Fault::IllegalInstruction);
           return true;
         }
-        if (!(execution.operand.address >= 0x1000u
-              && execution.operand.address <= 0x1fffu)) {
-          node.memory[execution.operand.address] = execution.rs;
+        if (!isRomAddress(execution.operand.address)) {
+          writeArchitecturalMemory(nodeIndex, node, execution.operand.address,
+                                   execution.rs);
         }
         return finish();
       case Opcode::ReadR:
@@ -883,7 +1039,7 @@ struct Machine::Impl {
           fault(typeFaultFor(execution.rs));
           return true;
         }
-        if (!writeSpecial(node, execution, execution.op0, execution.rs)) {
+        if (!writeSpecial(nodeIndex, node, execution, execution.op0, execution.rs)) {
           fault(Fault::IllegalInstruction);
           return true;
         }
@@ -1065,11 +1221,12 @@ struct Machine::Impl {
       }
       case Opcode::EqualData:
       case Opcode::NotEqualData: {
-        const bool legal = tag(execution.rs) == tag(op0)
-            && (tag(execution.rs) == Tag::Int || tag(execution.rs) == Tag::Bool
-                || tag(execution.rs) == Tag::Sym);
+        const bool rsLegal = tag(execution.rs) == Tag::Int
+            || tag(execution.rs) == Tag::Bool
+            || tag(execution.rs) == Tag::Sym;
+        const bool legal = rsLegal && tag(execution.rs) == tag(op0);
         if (execution.checked && !legal) {
-          fault(typeFaultFor(execution.rs));
+          fault(typeFaultFor(!rsLegal ? execution.rs : op0));
           return true;
         }
         bool result = left == right;
@@ -1108,11 +1265,11 @@ struct Machine::Impl {
             return true;
           }
         }
-        const bool hit0 = node.memory[row + 1] == execution.rs;
-        const bool hit1 = node.memory[row + 3] == execution.rs;
+        const bool hit0 = node.memory.read(row + 1) == execution.rs;
+        const bool hit1 = node.memory.read(row + 3) == execution.rs;
         const bool hit = hit0 || hit1;
-        const Word result = hit1 ? node.memory[row + 2]
-                                 : hit0 ? node.memory[row] : nil();
+        const Word result = hit1 ? node.memory.read(row + 2)
+                                 : hit0 ? node.memory.read(row) : nil();
         if (execution.opcode == Opcode::Translate && (!hit || result == nil())) {
           fault(Fault::Translate);
           return true;
@@ -1139,11 +1296,13 @@ struct Machine::Impl {
             return true;
           }
         }
-        const bool hit0 = node.memory[row + 1] == op0;
-        const bool hit1 = node.memory[row + 3] == op0;
+        const bool hit0 = node.memory.read(row + 1) == op0;
+        const bool hit1 = node.memory.read(row + 3) == op0;
         const bool way = hit1 || (!hit0 && node.replacementWay);
-        node.memory[row + (way ? 2u : 0u)] = execution.rs;
-        node.memory[row + (way ? 3u : 1u)] = op0;
+        const std::uint32_t dataAddr = (row + (way ? 2u : 0u)) & kAddressMask;
+        const std::uint32_t keyAddr = (row + (way ? 3u : 1u)) & kAddressMask;
+        if (!isRomAddress(dataAddr)) writeNodeMemory(node, dataAddr, execution.rs);
+        if (!isRomAddress(keyAddr)) writeNodeMemory(node, keyAddr, op0);
         node.replacementWay = !node.replacementWay;
         return finish();
       }
@@ -1165,7 +1324,7 @@ struct Machine::Impl {
         }
         const std::uint32_t vectorAddress
             = (0x80u + (right & kAddressMask)) & kAddressMask;
-        const Word vector = node.memory[vectorAddress];
+        const Word vector = node.memory.read(vectorAddress);
         if (dramError(node, vectorAddress)) {
           fault(Fault::DramError);
           return true;
@@ -1293,7 +1452,7 @@ struct Machine::Impl {
       raiseFault(nodeIndex, execution, Fault::DramError, nil(), nil(), false);
       return true;
     }
-    const Word fetched = node.memory[location];
+    const Word fetched = node.memory.read(location);
     if (!instructionWord(fetched)) {
       node.context[context].r[0] = fetched;
       std::uint32_t nextData = data(fetchIp);
@@ -1334,7 +1493,11 @@ void Machine::reset() { impl_->reset(); }
 
 void Machine::loaderWrite(std::size_t node, std::uint32_t addressValue,
                           Word value) {
-  impl_->nodes.at(node).memory.at(addressValue & kAddressMask) = value & kWordMask;
+  impl_->writeNodeMemory(impl_->nodes.at(node), addressValue, value);
+}
+
+void Machine::writeCommonWord(std::uint32_t addressValue, Word value) {
+  impl_->writeCommonWord(addressValue, value);
 }
 
 Word Machine::readMemory(std::size_t node, std::uint32_t addressValue) const {
@@ -1343,7 +1506,7 @@ Word Machine::readMemory(std::size_t node, std::uint32_t addressValue) const {
 
 void Machine::writeMemory(std::size_t node, std::uint32_t addressValue,
                           Word value) {
-  impl_->nodes.at(node).memory.at(addressValue & kAddressMask) = value & kWordMask;
+  impl_->writeNodeMemory(impl_->nodes.at(node), addressValue, value);
 }
 
 void Machine::setExternalInterrupt(std::size_t node, bool asserted) {
@@ -1355,6 +1518,48 @@ void Machine::setDramError(std::size_t node, bool enabled,
   Impl::Node& selected = impl_->nodes.at(node);
   selected.dramErrorEnabled = enabled;
   selected.dramErrorAddress = addressValue & kAddressMask;
+}
+
+void Machine::attachMmio(std::uint32_t baseAddress, std::uint32_t size,
+                         MmioHandler handler) {
+  Impl::validateMmioRange(baseAddress, size);
+  auto shared = std::make_shared<MmioHandler>(std::move(handler));
+  const Impl::MmioBinding binding{baseAddress, baseAddress + size,
+                                  std::move(shared)};
+  for (Impl::Node& node : impl_->nodes) {
+    node.mmioRegions.push_back(binding);
+  }
+}
+
+void Machine::attachMmio(std::size_t node, std::uint32_t baseAddress,
+                         std::uint32_t size, MmioHandler handler) {
+  Impl::Node& selected = impl_->nodes.at(node);
+  Impl::validateMmioRange(baseAddress, size);
+  auto shared = std::make_shared<MmioHandler>(std::move(handler));
+  selected.mmioRegions.push_back(
+      Impl::MmioBinding{baseAddress, baseAddress + size, std::move(shared)});
+}
+
+void Machine::attachMmio(MmioRegion region) {
+  attachMmio(region.base, region.size, std::move(region.handler));
+}
+
+void Machine::attachMmio(std::size_t node, MmioRegion region) {
+  attachMmio(node, region.base, region.size, std::move(region.handler));
+}
+
+void Machine::clearMmio() {
+  for (Impl::Node& node : impl_->nodes) {
+    node.mmioRegions.clear();
+  }
+}
+
+void Machine::setTracingEnabled(bool enabled) {
+  impl_->tracingEnabled = enabled;
+}
+
+bool Machine::tracingEnabled() const {
+  return impl_->tracingEnabled;
 }
 
 bool Machine::step() {

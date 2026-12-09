@@ -1,71 +1,26 @@
 #include <verilated.h>
 #include "Vj_machine_verilator_top.h"
+#include "image_io.hpp"
 
-#include <cerrno>
+#include <algorithm>
 #include <cstdint>
-#include <cstdlib>
-#include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace {
-constexpr std::uint64_t kWordMask = 0x0000000fffffffffull;
-constexpr std::uint32_t kAddressMask = 0x000fffffu;
-constexpr unsigned kNodes = 2;
+using jmachine::image_io::Expectation;
+using jmachine::image_io::Location;
+using jmachine::image_io::allMatch;
+using jmachine::image_io::kWordMask;
+using jmachine::image_io::loadImage;
+using jmachine::image_io::parseExpectation;
+using jmachine::image_io::parseLocation;
+using jmachine::image_io::parseUnsigned;
 
-std::uint64_t parseUnsigned(const std::string& text, int base,
-                            const char* description) {
-  if (text.empty() || text.front() == '-') {
-    throw std::runtime_error(std::string("invalid ") + description + ": " + text);
-  }
-  errno = 0;
-  char* end = nullptr;
-  const unsigned long long value = std::strtoull(text.c_str(), &end, base);
-  if (errno != 0 || end == text.c_str() || *end != '\0') {
-    throw std::runtime_error(std::string("invalid ") + description + ": " + text);
-  }
-  return value;
-}
-
-struct Location {
-  unsigned node = 0;
-  std::uint32_t address = 0;
-};
-
-struct Expectation {
-  Location location;
-  std::uint64_t value = 0;
-};
-
-Location parseLocation(const std::string& text) {
-  const std::size_t separator = text.find(':');
-  if (separator == std::string::npos || separator == 0
-      || separator + 1 == text.size()) {
-    throw std::runtime_error("expected NODE:HEX_ADDRESS: " + text);
-  }
-  const std::uint64_t node = parseUnsigned(text.substr(0, separator), 0, "node");
-  const std::uint64_t address = parseUnsigned(
-      text.substr(separator + 1), 16, "address");
-  if (node >= kNodes || address > kAddressMask) {
-    throw std::runtime_error("location out of range: " + text);
-  }
-  return Location{static_cast<unsigned>(node), static_cast<std::uint32_t>(address)};
-}
-
-Expectation parseExpectation(const std::string& text) {
-  const std::size_t last = text.rfind(':');
-  if (last == std::string::npos || last + 1 == text.size()) {
-    throw std::runtime_error("expected NODE:HEX_ADDRESS:HEX_WORD: " + text);
-  }
-  const Location location = parseLocation(text.substr(0, last));
-  const std::uint64_t value = parseUnsigned(text.substr(last + 1), 16, "word");
-  if (value > kWordMask) throw std::runtime_error("word out of range: " + text);
-  return Expectation{location, value};
-}
+constexpr std::size_t kNodes = 2;
 
 struct Simulator {
   Vj_machine_verilator_top top;
@@ -80,8 +35,8 @@ struct Simulator {
     halfCycle(true);
   }
 
-  void write(unsigned node, std::uint32_t address, std::uint64_t value) {
-    top.debug_node = node;
+  void write(std::size_t node, std::uint32_t address, std::uint64_t value) {
+    top.debug_node = static_cast<unsigned>(node);
     top.debug_address = address;
     top.debug_wdata = value;
     top.debug_write = 1;
@@ -89,62 +44,23 @@ struct Simulator {
     top.debug_write = 0;
   }
 
-  std::uint64_t read(Location location) {
-    top.debug_node = location.node;
-    top.debug_address = location.address;
+  std::uint64_t read(std::size_t node, std::uint32_t address) {
+    top.debug_node = static_cast<unsigned>(node);
+    top.debug_address = address;
     top.eval();
     return top.debug_rdata & kWordMask;
   }
-};
 
-void loadImage(Simulator& simulator, const std::string& path) {
-  std::ifstream input(path);
-  if (!input) throw std::runtime_error("cannot open image: " + path);
-  std::string line;
-  std::uint64_t lineNumber = 0;
-  while (std::getline(input, line)) {
-    ++lineNumber;
-    const std::size_t comment = line.find('#');
-    if (comment != std::string::npos) line.erase(comment);
-    std::istringstream fields(line);
-    std::string nodeText;
-    std::string addressText;
-    std::string wordText;
-    if (!(fields >> nodeText)) continue;
-    if (!(fields >> addressText >> wordText)) {
-      throw std::runtime_error(path + ":" + std::to_string(lineNumber)
-                               + ": expected NODE ADDRESS WORD");
-    }
-    std::string extra;
-    if (fields >> extra) {
-      throw std::runtime_error(path + ":" + std::to_string(lineNumber)
-                               + ": trailing field " + extra);
-    }
-    const std::uint64_t address = parseUnsigned(addressText, 16, "image address");
-    const std::uint64_t value = parseUnsigned(wordText, 16, "image word");
-    if (address > kAddressMask || value > kWordMask) {
-      throw std::runtime_error(path + ":" + std::to_string(lineNumber)
-                               + ": architectural value out of range");
-    }
-    if (nodeText == "*") {
-      for (unsigned node = 0; node < kNodes; ++node) {
-        simulator.write(node, static_cast<std::uint32_t>(address), value);
-      }
-      continue;
-    }
-    const std::uint64_t node = parseUnsigned(nodeText, 0, "image node");
-    if (node >= kNodes) {
-      throw std::runtime_error(path + ":" + std::to_string(lineNumber)
-                               + ": image node out of range");
-    }
-    simulator.write(static_cast<unsigned>(node),
-                    static_cast<std::uint32_t>(address), value);
+  std::uint64_t read(Location location) {
+    return read(location.node, location.address);
   }
-}
+};
 
 void printUsage(const char* program) {
   std::cerr << "usage: " << program
-            << " --image FILE [--cycles N] [--peek NODE:HEX_ADDRESS]"
+            << " --image FILE [--cycles N] [--status NODE]"
+               " [--peek NODE:HEX_ADDRESS]"
+               " [--stop-when NODE:HEX_ADDRESS:HEX_WORD]"
                " [--expect NODE:HEX_ADDRESS:HEX_WORD]\n";
 }
 }  // namespace
@@ -154,7 +70,9 @@ int main(int argc, char** argv) {
     Verilated::commandArgs(argc, argv);
     std::string imagePath;
     std::uint64_t cycles = 10000;
+    std::vector<std::size_t> statusNodes;
     std::vector<Location> peeks;
+    std::vector<Expectation> stopConditions;
     std::vector<Expectation> expectations;
     for (int index = 1; index < argc; ++index) {
       const std::string argument = argv[index];
@@ -162,10 +80,16 @@ int main(int argc, char** argv) {
         imagePath = argv[++index];
       } else if (argument == "--cycles" && index + 1 < argc) {
         cycles = parseUnsigned(argv[++index], 0, "cycle count");
+      } else if (argument == "--status" && index + 1 < argc) {
+        const std::uint64_t node = parseUnsigned(argv[++index], 0, "status node");
+        if (node >= kNodes) throw std::runtime_error("status node out of range");
+        statusNodes.push_back(static_cast<std::size_t>(node));
       } else if (argument == "--peek" && index + 1 < argc) {
-        peeks.push_back(parseLocation(argv[++index]));
+        peeks.push_back(parseLocation(argv[++index], kNodes, "peek"));
+      } else if (argument == "--stop-when" && index + 1 < argc) {
+        stopConditions.push_back(parseExpectation(argv[++index], kNodes, "stop-when"));
       } else if (argument == "--expect" && index + 1 < argc) {
-        expectations.push_back(parseExpectation(argv[++index]));
+        expectations.push_back(parseExpectation(argv[++index], kNodes, "expectation"));
       } else if (argument == "-h" || argument == "--help") {
         printUsage(argv[0]);
         return 0;
@@ -187,15 +111,45 @@ int main(int argc, char** argv) {
     simulator.top.dram_error_address = 0;
     simulator.top.debug_write = 0;
     simulator.cycle();
-    loadImage(simulator, imagePath);
+    loadImage(
+        imagePath, kNodes,
+        [&](std::uint32_t address, std::uint64_t value) {
+          for (std::size_t node = 0; node < kNodes; ++node) {
+            simulator.write(node, address, value);
+          }
+        },
+        [&](std::size_t node, std::uint32_t address, std::uint64_t value) {
+          simulator.write(node, address, value);
+        });
     simulator.top.reset = 0;
     simulator.top.run_enable = 1;
-    for (std::uint64_t cycle = 0; cycle < cycles; ++cycle) simulator.cycle();
+
+    std::uint64_t executedCycles = 0;
+    bool stopped = false;
+    const auto reader = [&](std::size_t node, std::uint32_t address) {
+      return simulator.read(node, address);
+    };
+    while (executedCycles < cycles) {
+      simulator.cycle();
+      ++executedCycles;
+      if (simulator.top.node0_catastrophe || simulator.top.node1_catastrophe) {
+        break;
+      }
+      if (!stopConditions.empty() && allMatch(stopConditions, reader)) {
+        stopped = true;
+        break;
+      }
+    }
     simulator.top.run_enable = 0;
     simulator.top.eval();
 
-    std::cout << "cycles=" << cycles;
-    for (unsigned node = 0; node < 2; ++node) {
+    std::cout << "cycles=" << executedCycles;
+    for (std::size_t node = 0; node < kNodes; ++node) {
+      if (!statusNodes.empty()
+          && std::find(statusNodes.begin(), statusNodes.end(), node)
+              == statusNodes.end()) {
+        continue;
+      }
       const std::uint64_t retired = node == 0 ? simulator.top.node0_retired
                                                : simulator.top.node1_retired;
       const unsigned fault = node == 0 ? simulator.top.node0_last_fault
@@ -219,23 +173,29 @@ int main(int argc, char** argv) {
                 << " pending=0x" << std::hex << pending;
     }
     std::cout << '\n';
-    for (const Location location : peeks) {
-      std::cout << "peek node=" << location.node << " address=0x" << std::hex
-                << std::setw(5) << std::setfill('0') << location.address
+    for (const Location& location : peeks) {
+      std::cout << "peek node=" << std::dec << location.node << " address=0x"
+                << std::hex << std::setw(5) << std::setfill('0') << location.address
                 << " value=0x" << std::setw(9) << simulator.read(location) << '\n';
     }
     bool failed = simulator.top.node0_catastrophe != 0
                || simulator.top.node1_catastrophe != 0;
+    if (!stopConditions.empty() && !stopped) {
+      std::cerr << "STOP CONDITION NOT REACHED within " << std::dec << cycles
+                << " cycles\n";
+      failed = true;
+    }
     for (const Expectation& expectation : expectations) {
       const std::uint64_t actual = simulator.read(expectation.location);
       if (actual != expectation.value) {
-        std::cerr << "EXPECTATION FAIL node=" << expectation.location.node
+        std::cerr << "EXPECTATION FAIL node=" << std::dec << expectation.location.node
                   << " address=0x" << std::hex << expectation.location.address
                   << " expected=0x" << expectation.value
                   << " actual=0x" << actual << '\n';
         failed = true;
       }
     }
+    simulator.top.final();
     return failed ? 1 : 0;
   } catch (const std::exception& error) {
     std::cerr << "mdp-verilator: " << error.what() << '\n';

@@ -1,37 +1,22 @@
 #include <verilated.h>
 #include "Vj_node_backpressure_top.h"
+#include "image_io.hpp"
 
-#include <cerrno>
 #include <cstdint>
-#include <cstdlib>
-#include <fstream>
 #include <iostream>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 
 namespace {
-constexpr std::uint64_t kWordMask = 0x0000000fffffffffull;
-constexpr std::uint32_t kAddressMask = 0x000fffffu;
+using jmachine::image_io::kWordMask;
+using jmachine::image_io::loadImage;
+
+constexpr std::size_t kMaxArchitecturalNodes = 65536;
 constexpr std::uint32_t kResultAddress = 0x00300u;
 constexpr std::uint32_t kSendFaultCountAddress = 0x00709u;
 constexpr std::uint32_t kBackgroundRetryBase = 0x00720u;
 constexpr std::uint64_t kIntZero = 0x100000000ull;
 constexpr std::uint64_t kExpectedResult = 0x10000004dull;
-
-std::uint64_t parseUnsigned(const std::string& text, int base,
-                            const char* description) {
-  if (text.empty() || text.front() == '-') {
-    throw std::runtime_error(std::string("invalid ") + description + ": " + text);
-  }
-  errno = 0;
-  char* end = nullptr;
-  const unsigned long long value = std::strtoull(text.c_str(), &end, base);
-  if (errno != 0 || end == text.c_str() || *end != '\0') {
-    throw std::runtime_error(std::string("invalid ") + description + ": " + text);
-  }
-  return value;
-}
 
 struct Simulator {
   Vj_node_backpressure_top top;
@@ -57,41 +42,6 @@ struct Simulator {
     return top.debug_rdata & kWordMask;
   }
 };
-
-void loadNodeZeroImage(Simulator& simulator, const std::string& path) {
-  std::ifstream input(path);
-  if (!input) throw std::runtime_error("cannot open image: " + path);
-  std::string line;
-  std::uint64_t lineNumber = 0;
-  while (std::getline(input, line)) {
-    ++lineNumber;
-    const std::size_t comment = line.find('#');
-    if (comment != std::string::npos) line.erase(comment);
-    std::istringstream fields(line);
-    std::string nodeText;
-    std::string addressText;
-    std::string wordText;
-    if (!(fields >> nodeText)) continue;
-    if (!(fields >> addressText >> wordText)) {
-      throw std::runtime_error(path + ":" + std::to_string(lineNumber)
-                               + ": expected NODE ADDRESS WORD");
-    }
-    std::string extra;
-    if (fields >> extra) {
-      throw std::runtime_error(path + ":" + std::to_string(lineNumber)
-                               + ": trailing field " + extra);
-    }
-    const std::uint64_t address = parseUnsigned(addressText, 16, "image address");
-    const std::uint64_t value = parseUnsigned(wordText, 16, "image word");
-    if (address > kAddressMask || value > kWordMask) {
-      throw std::runtime_error(path + ":" + std::to_string(lineNumber)
-                               + ": architectural value out of range");
-    }
-    if (nodeText == "*" || parseUnsigned(nodeText, 0, "image node") == 0) {
-      simulator.write(static_cast<std::uint32_t>(address), value);
-    }
-  }
-}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -108,7 +58,14 @@ int main(int argc, char** argv) {
     simulator.top.block_network = 1;
     simulator.top.debug_write = 0;
     simulator.cycle();
-    loadNodeZeroImage(simulator, argv[1]);
+    loadImage(
+        argv[1], kMaxArchitecturalNodes,
+        [&](std::uint32_t address, std::uint64_t value) {
+          simulator.write(address, value);
+        },
+        [&](std::size_t node, std::uint32_t address, std::uint64_t value) {
+          if (node == 0) simulator.write(address, value);
+        });
     simulator.top.reset = 0;
     simulator.top.run_enable = 1;
 
@@ -164,6 +121,7 @@ int main(int argc, char** argv) {
     if (active != kIntZero) {
       throw std::runtime_error("background SEND retry frame remained active");
     }
+    simulator.top.final();
     return 0;
   } catch (const std::exception& error) {
     std::cerr << "send-fault-verilator: " << error.what() << '\n';

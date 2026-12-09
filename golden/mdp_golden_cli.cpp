@@ -1,19 +1,23 @@
+#include "image_io.hpp"
 #include "mdp_golden.hpp"
 
 #include <algorithm>
-#include <cerrno>
 #include <cstdint>
-#include <cstdlib>
-#include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace {
 using namespace jmachine::golden;
+using jmachine::image_io::Expectation;
+using jmachine::image_io::Location;
+using jmachine::image_io::allMatch;
+using jmachine::image_io::loadImage;
+using jmachine::image_io::parseExpectation;
+using jmachine::image_io::parseLocation;
+using jmachine::image_io::parseUnsigned;
 
 const char* traceKindName(TraceKind kind) {
   switch (kind) {
@@ -28,113 +32,14 @@ const char* traceKindName(TraceKind kind) {
   return "unknown";
 }
 
-std::uint64_t parseUnsigned(const std::string& text, int base,
-                            const char* description) {
-  if (text.empty() || text.front() == '-') {
-    throw std::runtime_error(std::string("invalid ") + description + ": " + text);
-  }
-  errno = 0;
-  char* end = nullptr;
-  const unsigned long long value = std::strtoull(text.c_str(), &end, base);
-  if (errno != 0 || end == text.c_str() || *end != '\0') {
-    throw std::runtime_error(std::string("invalid ") + description + ": " + text);
-  }
-  return value;
-}
-
-void loadImage(Machine& machine, const std::string& path) {
-  std::ifstream input(path);
-  if (!input) throw std::runtime_error("cannot open image: " + path);
-  std::string line;
-  std::uint64_t lineNumber = 0;
-  while (std::getline(input, line)) {
-    ++lineNumber;
-    const std::size_t comment = line.find('#');
-    if (comment != std::string::npos) line.erase(comment);
-    std::istringstream fields(line);
-    std::string nodeText;
-    std::string addressText;
-    std::string wordText;
-    if (!(fields >> nodeText)) continue;
-    if (!(fields >> addressText >> wordText)) {
-      throw std::runtime_error(path + ":" + std::to_string(lineNumber)
-                               + ": expected NODE ADDRESS WORD");
-    }
-    std::string extra;
-    if (fields >> extra) {
-      throw std::runtime_error(path + ":" + std::to_string(lineNumber)
-                               + ": trailing field " + extra);
-    }
-    const std::uint64_t addressValue = parseUnsigned(addressText, 16, "address");
-    const std::uint64_t value = parseUnsigned(wordText, 16, "word");
-    if (addressValue > kAddressMask || value > kWordMask) {
-      throw std::runtime_error(path + ":" + std::to_string(lineNumber)
-                               + ": architectural value out of range");
-    }
-    if (nodeText == "*") {
-      for (std::size_t node = 0; node < machine.nodeCount(); ++node) {
-        machine.loaderWrite(node, static_cast<std::uint32_t>(addressValue), value);
-      }
-      continue;
-    }
-    const std::uint64_t node = parseUnsigned(nodeText, 0, "node");
-    if (node >= machine.nodeCount()) {
-      throw std::runtime_error(path + ":" + std::to_string(lineNumber)
-                               + ": node out of range");
-    }
-    machine.loaderWrite(static_cast<std::size_t>(node),
-                        static_cast<std::uint32_t>(addressValue), value);
-  }
-}
-
 void printUsage(const char* program) {
   std::cerr << "usage: " << program
             << " --image FILE [--nodes N] [--events N] [--trace]"
                " [--status NODE]"
                " [--peek NODE:HEX_ADDRESS]"
+               " [--stop-when NODE:HEX_ADDRESS:HEX_WORD]"
                " [--expect NODE:HEX_ADDRESS:HEX_WORD]\n"
                "image rows are: NODE|* HEX_ADDRESS HEX_36_BIT_WORD\n";
-}
-
-struct Peek {
-  std::size_t node = 0;
-  std::uint32_t address = 0;
-};
-
-Peek parsePeek(const std::string& text) {
-  const std::size_t separator = text.find(':');
-  if (separator == std::string::npos || separator == 0
-      || separator + 1 == text.size()) {
-    throw std::runtime_error("invalid peek; expected NODE:HEX_ADDRESS: " + text);
-  }
-  const std::uint64_t node = parseUnsigned(text.substr(0, separator), 0, "peek node");
-  const std::uint64_t addressValue = parseUnsigned(
-      text.substr(separator + 1), 16, "peek address");
-  if (addressValue > kAddressMask) {
-    throw std::runtime_error("peek address out of range: " + text);
-  }
-  return Peek{static_cast<std::size_t>(node),
-              static_cast<std::uint32_t>(addressValue)};
-}
-
-struct Expectation {
-  Peek location;
-  std::uint64_t value = 0;
-};
-
-Expectation parseExpectation(const std::string& text) {
-  const std::size_t separator = text.rfind(':');
-  if (separator == std::string::npos || separator + 1 == text.size()) {
-    throw std::runtime_error(
-        "invalid expectation; expected NODE:HEX_ADDRESS:HEX_WORD: " + text);
-  }
-  const Peek location = parsePeek(text.substr(0, separator));
-  const std::uint64_t value = parseUnsigned(
-      text.substr(separator + 1), 16, "expected word");
-  if (value > kWordMask) {
-    throw std::runtime_error("expected word out of range: " + text);
-  }
-  return Expectation{location, value};
 }
 
 }  // namespace
@@ -144,9 +49,10 @@ int main(int argc, char** argv) {
     std::size_t nodes = 1;
     std::uint64_t events = 1000;
     std::string imagePath;
-    std::vector<Peek> peeks;
-    std::vector<Expectation> expectations;
-    std::vector<std::size_t> statusNodes;
+    std::vector<std::string> peekArgs;
+    std::vector<std::string> stopArgs;
+    std::vector<std::string> expectArgs;
+    std::vector<std::string> statusArgs;
     bool printTrace = false;
     for (int index = 1; index < argc; ++index) {
       const std::string argument = argv[index];
@@ -157,12 +63,13 @@ int main(int argc, char** argv) {
       } else if (argument == "--image" && index + 1 < argc) {
         imagePath = argv[++index];
       } else if (argument == "--peek" && index + 1 < argc) {
-        peeks.push_back(parsePeek(argv[++index]));
+        peekArgs.push_back(argv[++index]);
       } else if (argument == "--status" && index + 1 < argc) {
-        statusNodes.push_back(static_cast<std::size_t>(
-            parseUnsigned(argv[++index], 0, "status node")));
+        statusArgs.push_back(argv[++index]);
+      } else if (argument == "--stop-when" && index + 1 < argc) {
+        stopArgs.push_back(argv[++index]);
       } else if (argument == "--expect" && index + 1 < argc) {
-        expectations.push_back(parseExpectation(argv[++index]));
+        expectArgs.push_back(argv[++index]);
       } else if (argument == "--trace") {
         printTrace = true;
       } else if (argument == "--help" || argument == "-h") {
@@ -178,9 +85,55 @@ int main(int argc, char** argv) {
       return 2;
     }
 
+    std::vector<Location> peeks;
+    peeks.reserve(peekArgs.size());
+    for (const std::string& arg : peekArgs) {
+      peeks.push_back(parseLocation(arg, nodes, "peek"));
+    }
+    std::vector<Expectation> stopConditions;
+    stopConditions.reserve(stopArgs.size());
+    for (const std::string& arg : stopArgs) {
+      stopConditions.push_back(parseExpectation(arg, nodes, "stop-when"));
+    }
+    std::vector<Expectation> expectations;
+    expectations.reserve(expectArgs.size());
+    for (const std::string& arg : expectArgs) {
+      expectations.push_back(parseExpectation(arg, nodes, "expectation"));
+    }
+    std::vector<std::size_t> statusNodes;
+    statusNodes.reserve(statusArgs.size());
+    for (const std::string& arg : statusArgs) {
+      const std::uint64_t node = parseUnsigned(arg, 0, "status node");
+      if (node >= nodes) throw std::runtime_error("status node out of range");
+      statusNodes.push_back(static_cast<std::size_t>(node));
+    }
+
     Machine machine(nodes);
-    loadImage(machine, imagePath);
-    machine.run(events);
+    machine.setTracingEnabled(printTrace);
+    loadImage(
+        imagePath, nodes,
+        [&](std::uint32_t addr, std::uint64_t val) {
+          machine.writeCommonWord(addr, val);
+        },
+        [&](std::size_t node, std::uint32_t addr, std::uint64_t val) {
+          machine.loaderWrite(node, addr, val);
+        });
+
+    bool stopped = false;
+    if (stopConditions.empty()) {
+      machine.run(events);
+    } else {
+      const auto reader = [&](std::size_t node, std::uint32_t addr) {
+        return machine.readMemory(node, addr);
+      };
+      for (std::uint64_t event = 0; event < events; ++event) {
+        if (!machine.step()) break;
+        if (allMatch(stopConditions, reader)) {
+          stopped = true;
+          break;
+        }
+      }
+    }
 
     if (printTrace) {
       for (const TraceEvent& event : machine.trace()) {
@@ -223,20 +176,19 @@ int main(int argc, char** argv) {
       }
       std::cout << '\n';
     }
-    for (const Peek& peek : peeks) {
-      if (peek.node >= machine.nodeCount()) {
-        throw std::runtime_error("peek node out of range");
-      }
+    for (const Location& peek : peeks) {
       std::cout << "peek node=" << std::dec << peek.node << " address=0x"
                 << std::hex << std::setw(5) << std::setfill('0') << peek.address
                 << " value=0x" << std::setw(9)
                 << machine.readMemory(peek.node, peek.address) << '\n';
     }
     bool failed = anyCatastrophe;
+    if (!stopConditions.empty() && !stopped) {
+      std::cerr << "STOP CONDITION NOT REACHED within " << std::dec << events
+                << " events\n";
+      failed = true;
+    }
     for (const Expectation& expectation : expectations) {
-      if (expectation.location.node >= machine.nodeCount()) {
-        throw std::runtime_error("expectation node out of range");
-      }
       const std::uint64_t actual = machine.readMemory(
           expectation.location.node, expectation.location.address);
       if (actual != expectation.value) {

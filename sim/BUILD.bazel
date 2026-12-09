@@ -1,8 +1,19 @@
-load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_test")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
 load("@rules_verilog//verilog:defs.bzl", "verilog_library")
 
 package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "sparse_memory",
+    hdrs = ["sparse_memory.hpp"],
+    includes = ["."],
+)
+
+cc_library(
+    name = "verilator_time",
+    srcs = ["verilator_time.cpp"],
+)
 
 verilog_library(
     name = "j_machine_verilator_rtl",
@@ -20,19 +31,20 @@ verilator_cc_library(
     vopts = [
         "--assert",
         "-Wall",
-        "-Wno-MODDUP",
-        "-Wno-fatal",
+        "-Wno-UNUSEDPARAM",
+        "-Wno-UNUSEDSIGNAL",
     ],
 )
 
 cc_binary(
     name = "image_runner",
-    srcs = [
-        "image_runner.cpp",
-        "verilator_time.cpp",
-    ],
+    srcs = ["image_runner.cpp"],
     copts = ["-std=c++20"],
-    deps = [":j_machine_verilated"],
+    deps = [
+        ":j_machine_verilated",
+        ":verilator_time",
+        "//:image_io",
+    ],
 )
 
 verilog_library(
@@ -51,8 +63,8 @@ verilator_cc_library(
     vopts = [
         "--assert",
         "-Wall",
-        "-Wno-MODDUP",
-        "-Wno-fatal",
+        "-Wno-UNUSEDPARAM",
+        "-Wno-UNUSEDSIGNAL",
         "-GX_SIZE=4",
         "-GY_SIZE=1",
         "-GZ_SIZE=1",
@@ -61,20 +73,24 @@ verilator_cc_library(
 
 cc_binary(
     name = "sparse4_image_runner",
-    srcs = [
-        "sparse_image_runner.cpp",
-        "verilator_time.cpp",
-    ],
+    srcs = ["sparse_image_runner.cpp"],
     copts = [
         "-std=c++20",
         "-DJ_MACHINE_SIM_NODES=4",
     ],
-    deps = [":j_machine_sparse4_verilated"],
+    deps = [
+        ":j_machine_sparse4_verilated",
+        ":sparse_memory",
+        ":verilator_time",
+        "//:image_io",
+    ],
 )
 
 verilog_library(
     name = "j_machine_sparse512_rtl",
     srcs = [
+        # Hierarchical compilation builds the top block without j_node_rtl's
+        # private sources, so the package must precede files importing it.
         "//rtl:j_machine_pkg.sv",
         "mdp_sparse_memory_dpi.sv",
         "j_machine_verilator_sparse512_top.sv",
@@ -90,20 +106,27 @@ verilator_cc_library(
     vopts = [
         "--assert",
         "-Wall",
-        "-Wno-DECLFILENAME",
         "-Wno-MODDUP",
-        "-Wno-fatal",
+        # mdp_sparse_memory_dpi sets cpu_request_ready = !qrb_write; Verilator's
+        # opaque hier_block stub merges all j_node combo ports into one eval
+        # block, creating a false UNOPTFLAT loop on qrb_write (flat targets
+        # have zero UNOPTFLAT warnings).
+        "-Wno-UNOPTFLAT",
+        "-Wno-UNUSEDPARAM",
+        "-Wno-UNUSEDSIGNAL",
     ],
 )
 
 cc_binary(
     name = "sparse512_image_runner",
-    srcs = [
-        "sparse_image_runner.cpp",
-        "verilator_time.cpp",
-    ],
+    srcs = ["sparse_image_runner.cpp"],
     copts = ["-std=c++20"],
-    deps = [":j_machine_sparse512_verilated"],
+    deps = [
+        ":j_machine_sparse512_verilated",
+        ":sparse_memory",
+        ":verilator_time",
+        "//:image_io",
+    ],
 )
 
 verilog_library(
@@ -122,19 +145,20 @@ verilator_cc_library(
     vopts = [
         "--assert",
         "-Wall",
-        "-Wno-MODDUP",
-        "-Wno-fatal",
+        "-Wno-UNUSEDPARAM",
+        "-Wno-UNUSEDSIGNAL",
     ],
 )
 
 cc_binary(
     name = "send_fault_runner",
-    srcs = [
-        "send_fault_runner.cpp",
-        "verilator_time.cpp",
-    ],
+    srcs = ["send_fault_runner.cpp"],
     copts = ["-std=c++20"],
-    deps = [":j_node_backpressure_verilated"],
+    deps = [
+        ":j_node_backpressure_verilated",
+        ":verilator_time",
+        "//:image_io",
+    ],
 )
 
 cc_test(
@@ -145,6 +169,31 @@ cc_test(
     timeout = "long",
     deps = [
         ":j_machine_verilated",
+        ":verilator_time",
         "//:mdp_golden",
+    ],
+)
+
+verilator_cc_library(
+    name = "j_mesh_router_verilated",
+    module = "//rtl:j_mesh_router_rtl",
+    module_top = "j_mesh_router",
+    vopts = [
+        "--assert",
+        "-Wall",
+        "-GX_COORD=2",
+        "-GY_COORD=3",
+        "-GZ_COORD=4",
+    ],
+)
+
+cc_test(
+    name = "j_mesh_router_test",
+    srcs = ["j_mesh_router_test.cpp"],
+    copts = ["-std=c++20"],
+    size = "small",
+    deps = [
+        ":j_mesh_router_verilated",
+        ":verilator_time",
     ],
 )

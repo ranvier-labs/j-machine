@@ -25,6 +25,20 @@ module j_machine_verilator_top (
   output logic [35:0] node1_ip,
   output logic [35:0] node0_r0,
   output logic [35:0] node1_r0,
+  output logic [35:0] node0_r1,
+  output logic [35:0] node0_r2,
+  output logic [35:0] node0_r3,
+  output logic [35:0] node0_a0,
+  output logic [35:0] node0_a1,
+  output logic [35:0] node0_a2,
+  output logic [35:0] node0_a3,
+  output logic [35:0] node1_r1,
+  output logic [35:0] node1_r2,
+  output logic [35:0] node1_r3,
+  output logic [35:0] node1_a0,
+  output logic [35:0] node1_a1,
+  output logic [35:0] node1_a2,
+  output logic [35:0] node1_a3,
   output logic node0_background,
   output logic node1_background,
   output logic node0_priority,
@@ -66,6 +80,10 @@ module j_machine_verilator_top (
   logic [NODES-1:0][63:0] node_retired_instructions;
   logic [NODES-1:0][MDP_WORD_WIDTH-1:0] node_debug_ip;
   logic [NODES-1:0][MDP_WORD_WIDTH-1:0] node_debug_r0;
+  /* verilator lint_off UNUSEDSIGNAL */
+  logic [NODES-1:0] node_debug_fetch;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic [NODES-1:0][7:0][MDP_WORD_WIDTH-1:0] node_debug_registers;
   logic [NODES-1:0][J_PRIORITIES-1:0] node_queue_pending;
   logic [NODES-1:0][J_PRIORITIES-1:0] node_queue_full;
   logic [NODES-1:0][MDP_WORD_WIDTH-1:0] memory_debug_rdata;
@@ -99,6 +117,8 @@ module j_machine_verilator_top (
     .node_retired_instructions,
     .node_debug_ip,
     .node_debug_r0,
+    .node_debug_fetch,
+    .node_debug_registers,
     .node_queue_pending,
     .node_queue_full
   );
@@ -107,6 +127,7 @@ module j_machine_verilator_top (
     for (genvar node_index = 0; node_index < NODES; node_index++) begin : memories
       mdp_memory_sim memory (
         .clk,
+        .reset,
         .cpu_request_valid(memory_request_valid[node_index]),
         .cpu_request_ready(memory_request_ready[node_index]),
         .cpu_request_write(memory_request_write[node_index]),
@@ -142,6 +163,20 @@ module j_machine_verilator_top (
   assign node1_ip = node_debug_ip[1];
   assign node0_r0 = node_debug_r0[0];
   assign node1_r0 = node_debug_r0[1];
+  assign node0_r1 = node_debug_registers[0][1];
+  assign node0_r2 = node_debug_registers[0][2];
+  assign node0_r3 = node_debug_registers[0][3];
+  assign node0_a0 = node_debug_registers[0][4];
+  assign node0_a1 = node_debug_registers[0][5];
+  assign node0_a2 = node_debug_registers[0][6];
+  assign node0_a3 = node_debug_registers[0][7];
+  assign node1_r1 = node_debug_registers[1][1];
+  assign node1_r2 = node_debug_registers[1][2];
+  assign node1_r3 = node_debug_registers[1][3];
+  assign node1_a0 = node_debug_registers[1][4];
+  assign node1_a1 = node_debug_registers[1][5];
+  assign node1_a2 = node_debug_registers[1][6];
+  assign node1_a3 = node_debug_registers[1][7];
   assign node0_background = node_background[0];
   assign node1_background = node_background[1];
   assign node0_priority = node_priority[0];

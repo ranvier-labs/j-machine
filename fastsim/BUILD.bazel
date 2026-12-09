@@ -1,0 +1,56 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
+
+package(default_visibility = ["//visibility:public"])
+
+_FASTSIM_COPTS = [
+    "-std=c++20",
+    "-O3",
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Werror",
+]
+
+cc_library(
+    name = "mdp_fast",
+    srcs = ["mdp_fast.cpp"],
+    hdrs = ["mdp_fast.hpp"],
+    copts = _FASTSIM_COPTS,
+    includes = ["."],
+    linkopts = ["-pthread"],
+)
+
+cc_binary(
+    name = "mdp-fast",
+    srcs = ["mdp_fast_cli.cpp"],
+    copts = _FASTSIM_COPTS,
+    linkopts = ["-pthread"],
+    deps = [
+        ":mdp_fast",
+        "//:image_io",
+    ],
+)
+
+cc_test(
+    name = "fastsim_test",
+    size = "small",
+    srcs = ["fastsim_test.cpp"],
+    copts = _FASTSIM_COPTS,
+    data = [
+        "//compiler:atomics",
+        "//compiler:bit_fields",
+        "//compiler:code_cache",
+        "//compiler:factorial",
+        "//compiler:historical_dirichlet",
+        "//compiler:historical_factorial",
+        "//compiler:mesh512",
+        "//compiler:reclamation",
+        "//compiler:remote_call",
+    ],
+    linkopts = ["-pthread"],
+    deps = [
+        ":mdp_fast",
+        "//:image_io",
+        "//:mdp_golden",
+    ],
+)

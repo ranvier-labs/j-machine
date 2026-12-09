@@ -13,6 +13,12 @@ _GOLDEN_COPTS = [
 ]
 
 cc_library(
+    name = "image_io",
+    hdrs = ["golden/image_io.hpp"],
+    includes = ["golden"],
+)
+
+cc_library(
     name = "mdp_golden",
     srcs = ["golden/mdp_golden.cpp"],
     hdrs = ["golden/mdp_golden.hpp"],
@@ -23,7 +29,10 @@ cc_library(
 cc_binary(
     name = "mdp-golden",
     srcs = ["golden/mdp_golden_cli.cpp"],
-    deps = [":mdp_golden"],
+    deps = [
+        ":image_io",
+        ":mdp_golden",
+    ],
     copts = _GOLDEN_COPTS,
 )
 
@@ -39,13 +48,21 @@ test_suite(
     tests = [
         ":golden_test",
         "//aws_f2:cl_bundle_layout_test",
+        "//aws_f2:cl_j_machine_lint_test",
+        "//aws_f2:cl_j_machine_ocl_test",
+        "//aws_f2:j_machine_f2_core_test",
         "//aws_f2:mdp_qrb_backpressure_test",
         "//aws_f2:pcim_memory_test",
+        "//compiler:c_differential_test",
         "//compiler:generated_tests",
         "//compiler:jmc_test",
+        "//fastsim:fastsim_test",
         "//rtl/fpu:j_fpu_hardfloat_test",
         "//rtl/fpu:j_fpu_mmio_hardfloat_test",
+        "//rtl/fpu:j_node_fpu_test",
+        "//sim:j_mesh_router_test",
         "//sim:rtl_conformance_test",
+        "//web:unit_tests",
     ],
 )
 

@@ -13,27 +13,74 @@ export const BUILTINS = [
 const REMOTE_HELP = 'function(arguments)@node sends a Message-Driven C call to that node. A value-returning call produces a future; reading the value waits for its result. A void call sends a one-way message.';
 const point = (line = 0, character = 0) => ({ line, character });
 
+export function buildLineStarts(text) {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (ch === 13) {
+      if (text.charCodeAt(i + 1) === 10) i++;
+      starts.push(i + 1);
+    } else if (ch === 10) {
+      starts.push(i + 1);
+    }
+  }
+  return starts;
+}
+
+function positionFromLineStarts(starts, text, offset) {
+  const clamped = Math.max(0, Math.min(text.length, offset));
+  let lo = 0, hi = starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (starts[mid] <= clamped) lo = mid;
+    else hi = mid - 1;
+  }
+  return point(lo, clamped - starts[lo]);
+}
+
+function offsetFromLineStarts(starts, text, position) {
+  if (!position || position.line < 0) return 0;
+  const line = Math.min(position.line, starts.length - 1);
+  const lineStart = starts[line];
+  let lineEnd = line + 1 < starts.length ? starts[line + 1] : text.length;
+  if (line + 1 < starts.length) {
+    if (lineEnd > lineStart && text.charCodeAt(lineEnd - 1) === 10) lineEnd--;
+    if (lineEnd > lineStart && text.charCodeAt(lineEnd - 1) === 13) lineEnd--;
+  }
+  return Math.min(text.length, lineStart + Math.max(0, Math.min(position.character ?? 0, lineEnd - lineStart)));
+}
+
 export function positionAt(text, offset) {
-  const lines = text.slice(0, offset).split(/\r\n|\r|\n/);
-  return point(lines.length - 1, lines.at(-1).length);
+  return positionFromLineStarts(buildLineStarts(text), text, offset);
 }
 
 export function offsetAt(text, position) {
-  const lines = text.split(/\r\n|\r|\n/);
-  let offset = 0;
-  for (let i = 0; i < Math.min(position.line, lines.length - 1); i++) {
-    offset += lines[i].length;
-    offset += text.slice(offset, offset + 2) === '\r\n' ? 2 : 1;
-  }
-  return Math.min(text.length, offset + Math.min(position.character, lines[Math.min(position.line, lines.length - 1)].length));
+  return offsetFromLineStarts(buildLineStarts(text), text, position);
 }
 
 export function indexDocument(text) {
+  const lineStarts = buildLineStarts(text);
+  const posAt = offset => positionFromLineStarts(lineStarts, text, offset);
+  const offAt = position => offsetFromLineStarts(lineStarts, text, position);
   const tokens = [];
+  const macros = [];
   const pattern = /\/\*[\s\S]*?(?:\*\/|$)|\/\/[^\r\n]*|(?:u8|[LuU])?"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|^[ \t]*#[^\r\n]*|[A-Za-z_]\w*|\d+(?:\.\d+)?|->|[^\s]/gm;
   for (const match of text.matchAll(pattern)) {
-    if (/^(\/\/|\/\*|[ \t]*#|(?:u8|[LuU])?"|')/.test(match[0])) continue;
-    tokens.push({ text: match[0], start: match.index, end: match.index + match[0].length });
+    const raw = match[0];
+    if (/^(\/\/|\/\*|(?:u8|[LuU])?"|')/.test(raw)) continue;
+    if (/^[ \t]*#/.test(raw)) {
+      const def = raw.match(/^([ \t]*#[ \t]*define[ \t]+)([A-Za-z_]\w*)(?!\()([ \t]+(.*?))?[ \t]*$/);
+      if (def) {
+        const nameStart = match.index + def[1].length;
+        const name = def[2];
+        const value = (def[4] ?? '').replace(/\/\/.*$/, '').replace(/\/\*[\s\S]*?\*\//g, '').trim();
+        const macroToken = { text: name, start: nameStart, end: nameStart + name.length, preprocessor: true };
+        tokens.push(macroToken);
+        macros.push({ token: macroToken, detail: value ? `#define ${name} ${value}` : `#define ${name}` });
+      }
+      continue;
+    }
+    tokens.push({ text: raw, start: match.index, end: match.index + raw.length });
   }
   const root = { start: 0, end: text.length, depth: 0 };
   const stack = [root], pairs = new Map(), openings = [];
@@ -53,39 +100,96 @@ export function indexDocument(text) {
       if (token.text === '}' && stack.length > 1) stack.pop().end = token.end;
     }
   });
+  // Scope `for (int i = 0; ...)` loop variables to the `for` header and body.
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].text !== 'for' || tokens[i + 1]?.text !== '(' || !pairs.has(i + 1)) continue;
+    const closeParen = pairs.get(i + 1);
+    const bodyStart = closeParen + 1;
+    let bodyEndIndex = closeParen;
+    if (tokens[bodyStart]?.text === '{' && pairs.has(bodyStart)) {
+      bodyEndIndex = pairs.get(bodyStart);
+    } else {
+      for (let k = bodyStart; k < tokens.length; k++) {
+        if ('([{'.includes(tokens[k].text) && pairs.has(k)) { k = pairs.get(k); bodyEndIndex = k; continue; }
+        bodyEndIndex = k;
+        if (tokens[k].text === ';' || tokens[k].text === '}') break;
+      }
+    }
+    const outerScope = tokens[i].scope;
+    const forScope = { start: tokens[i + 1].start, end: tokens[bodyEndIndex]?.end ?? text.length, depth: outerScope.depth + 1 };
+    for (let k = i + 2; k < closeParen; k++) {
+      if (tokens[k].scope === outerScope) tokens[k].scope = forScope;
+    }
+    const bumped = new Set();
+    for (let k = bodyStart; k <= bodyEndIndex; k++) {
+      const sc = tokens[k]?.scope;
+      if (sc && sc !== outerScope && !bumped.has(sc)) { sc.depth += 1; bumped.add(sc); }
+      else if (sc === outerScope) tokens[k].scope = forScope;
+    }
+  }
   const symbols = [];
   const names = new Set([...TYPES, ...QUALIFIERS]);
   const makeSymbol = (token, kind, detail, scope = token.scope, end = token.end) => {
     const symbol = { name: token.text, kind, detail, start: token.start, end, scope,
-      selectionRange: { start: positionAt(text, token.start), end: positionAt(text, token.end) },
-      range: { start: positionAt(text, token.start), end: positionAt(text, end) } };
+      selectionRange: { start: posAt(token.start), end: posAt(token.end) },
+      range: { start: posAt(token.start), end: posAt(end) } };
     symbols.push(symbol);
     return symbol;
+  };
+  for (const { token, detail } of macros) {
+    token.scope = root;
+    makeSymbol(token, 14, detail, root);
+  }
+  const indexEnumMembers = (openBrace, enumScope, enumPrefix) => {
+    const closeBrace = pairs.get(openBrace);
+    if (closeBrace === undefined) return;
+    let expectName = true;
+    for (let k = openBrace + 1; k < closeBrace; k++) {
+      const cur = tokens[k];
+      if ('([{'.includes(cur.text) && pairs.has(k)) { k = pairs.get(k); continue; }
+      if (cur.text === ',') { expectName = true; continue; }
+      if (expectName && /^[A-Za-z_]\w*$/.test(cur.text) && !KEYWORDS.includes(cur.text)) {
+        makeSymbol(cur, 22, `${enumPrefix} ${cur.text}`, enumScope);
+        expectName = false;
+      }
+    }
   };
   // Identify declarations by a type/specifier prefix, never by call syntax
   // alone. Brace scopes keep local shadowing out of other functions/blocks.
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
+    if (token.preprocessor) continue;
     if (!names.has(token.text) || names.has(tokens[i - 1]?.text)) continue;
     if (['sizeof', '_Alignof'].includes(tokens[i - 2]?.text)) continue;
     let j = i, isType = false, isTypedef = false;
     while (j < tokens.length && names.has(tokens[j].text)) {
-      isType ||= TYPES.has(tokens[j].text) || !QUALIFIERS.has(tokens[j].text);
-      isTypedef ||= tokens[j].text === 'typedef';
-      const aggregate = ['struct', 'union', 'enum'].includes(tokens[j].text);
+      const currentText = tokens[j].text;
+      isType ||= TYPES.has(currentText) || !QUALIFIERS.has(currentText);
+      isTypedef ||= currentText === 'typedef';
+      const aggregate = ['struct', 'union', 'enum'].includes(currentText);
       j++;
-      if (aggregate && /^[A-Za-z_]\w*$/.test(tokens[j]?.text ?? '')) {
-        if (tokens[j + 1]?.text === '{') {
-          makeSymbol(tokens[j], 23, text.slice(token.start, tokens[j].end));
+      if (aggregate) {
+        let tagName = '';
+        if (/^[A-Za-z_]\w*$/.test(tokens[j]?.text ?? '') && !KEYWORDS.includes(tokens[j].text)) {
+          tagName = tokens[j].text;
+          if (tokens[j + 1]?.text === '{') {
+            makeSymbol(tokens[j], currentText === 'enum' ? 10 : 23, `${currentText} ${tagName}`, token.scope);
+          }
+          j++;
+        }
+        if (tokens[j]?.text === '{' && pairs.has(j)) {
+          if (currentText === 'enum') {
+            indexEnumMembers(j, token.scope, tagName ? `enum ${tagName}` : 'enum');
+          }
+          j = pairs.get(j) + 1;
           break;
         }
-        j++;
       }
     }
     if (!isType) continue;
     while (tokens[j]?.text === '*' || QUALIFIERS.has(tokens[j]?.text)) j++;
     const name = tokens[j];
-    if (!name || !/^[A-Za-z_]\w*$/.test(name.text) || KEYWORDS.includes(name.text)) continue;
+    if (!name || name.preprocessor || !/^[A-Za-z_]\w*$/.test(name.text) || KEYWORDS.includes(name.text)) continue;
     if (tokens[j + 1]?.text === '(') {
       const close = pairs.get(j + 1), after = tokens[(close ?? j) + 1];
       if (close !== undefined && ['{', ';'].includes(after?.text)) {
@@ -94,7 +198,8 @@ export function indexDocument(text) {
         if (after.body) for (let k = j + 2; k < close; k++) tokens[k].scope = after.body;
       }
     } else {
-      const type = text.slice(token.start, name.start).trim();
+      const rawType = text.slice(token.start, name.start).trim().replace(/\s+/g, ' ');
+      const type = rawType.length > 80 ? `${rawType.slice(0, 77)}...` : rawType;
       makeSymbol(name, isTypedef ? 5 : 13, `${type} ${name.text}`);
       if (isTypedef) names.add(name.text);
       // More declarators in the same statement, skipping initializers and
@@ -106,7 +211,10 @@ export function indexDocument(text) {
           let next = k + 1;
           while (tokens[next]?.text === '*') next++;
           if (names.has(tokens[next]?.text)) break;
-          if (/^[A-Za-z_]\w*$/.test(tokens[next]?.text ?? '')) makeSymbol(tokens[next], 13, `${type} ${tokens[next].text}`);
+          if (/^[A-Za-z_]\w*$/.test(tokens[next]?.text ?? '')) {
+            makeSymbol(tokens[next], isTypedef ? 5 : 13, `${type} ${tokens[next].text}`);
+            if (isTypedef) names.add(tokens[next].text);
+          }
         }
       }
     }
@@ -119,7 +227,7 @@ export function indexDocument(text) {
   const resolve = (name, offset) => unique.find(s => s.name === name && s.start === offset)
     ?? visible(offset).filter(s => s.name === name)
     .sort((a, b) => b.scope.depth - a.scope.depth || (b.end - b.start) - (a.end - a.start) || b.start - a.start)[0];
-  return { tokens, symbols: unique, tokenAt, visible, resolve };
+  return { tokens, symbols: unique, lineStarts, positionAt: posAt, offsetAt: offAt, tokenAt, visible, resolve };
 }
 
 // The Wasm compiler names every source "<browser>"; diagnostics use the buffer's pathname instead.
@@ -203,7 +311,7 @@ export class LanguageServer {
       this.initialized = true;
       this.options = { ...this.options, ...params.initializationOptions };
       return { serverInfo: { name: 'jmc-language-server', version: '1.0.0' }, capabilities: {
-        positionEncoding: 'utf-16', textDocumentSync: { openClose: true, change: 1 },
+        positionEncoding: 'utf-16', textDocumentSync: { openClose: true, change: 2 },
         completionProvider: { triggerCharacters: ['@'] }, hoverProvider: true,
         definitionProvider: true, referencesProvider: true, documentSymbolProvider: true,
       } };
@@ -225,9 +333,17 @@ export class LanguageServer {
       if (previous && version <= previous.version) return;
       if (method.endsWith('didChange') && !previous) fail(-32602, 'Document is not open');
       let text = params.textDocument.text ?? previous?.text ?? '';
+      let starts = previous?.index?.lineStarts;
       for (const change of params.contentChanges ?? []) {
-        text = change.range ? text.slice(0, offsetAt(text, change.range.start)) + change.text
-          + text.slice(offsetAt(text, change.range.end)) : change.text;
+        if (change.range) {
+          const start = starts ? offsetFromLineStarts(starts, text, change.range.start) : offsetAt(text, change.range.start);
+          const end = starts ? offsetFromLineStarts(starts, text, change.range.end) : offsetAt(text, change.range.end);
+          text = text.slice(0, start) + change.text + text.slice(end);
+          starts = null;
+        } else {
+          text = change.text;
+          starts = null;
+        }
       }
       clearTimeout(previous?.timer);
       this.documents.set(uri, { text, version, index: indexDocument(text) });
@@ -249,7 +365,7 @@ export class LanguageServer {
       return { image, version: doc.version, uri };
     }
     const index = doc.index;
-    const offset = offsetAt(doc.text, params.position ?? point());
+    const offset = index.offsetAt(params.position ?? point());
     const token = index.tokenAt(offset);
     const symbol = token && index.resolve(token.text, offset);
     const builtin = token && BUILTINS.find(b => b.name === token.text);
@@ -264,7 +380,8 @@ export class LanguageServer {
         for (const b of BUILTINS) items.set(b.name, { label: b.name, kind: 3, detail: b.signature, documentation: b.detail });
         for (const s of index.visible(offset)) {
           const resolved = index.resolve(s.name, offset);
-          items.set(s.name, { label: s.name, kind: resolved.kind === 12 ? 3 : 6, detail: resolved.detail });
+          const kind = resolved.kind === 12 ? 3 : resolved.kind === 14 || resolved.kind === 22 ? 21 : 6;
+          items.set(s.name, { label: s.name, kind, detail: resolved.detail });
         }
         return { isIncomplete: false, items: [...items.values()] };
       }
@@ -273,13 +390,13 @@ export class LanguageServer {
           ? `\`\`\`c\n${builtin.signature}\n\`\`\`\n${builtin.detail}` : symbol
           ? `\`\`\`c\n${symbol.detail}\n\`\`\`` : null;
         return value ? { contents: { kind: 'markdown', value }, range: {
-          start: positionAt(doc.text, token.start), end: positionAt(doc.text, token.end),
+          start: index.positionAt(token.start), end: index.positionAt(token.end),
         } } : null;
       }
       case 'textDocument/definition': return symbol ? location(symbol) : null;
       case 'textDocument/references': return symbol ? index.tokens.filter(t => t.text === symbol.name
         && index.resolve(t.text, t.start) === symbol && (params.context?.includeDeclaration || t.start !== symbol.start))
-        .map(t => ({ uri, range: { start: positionAt(doc.text, t.start), end: positionAt(doc.text, t.end) } })) : [];
+        .map(t => ({ uri, range: { start: index.positionAt(t.start), end: index.positionAt(t.end) } })) : [];
       case 'textDocument/documentSymbol': return index.symbols.filter(s => s.scope.depth === 0).map(s => ({
         name: s.name, detail: s.detail, kind: s.kind, range: s.range, selectionRange: s.selectionRange,
       }));

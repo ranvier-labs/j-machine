@@ -1,41 +1,12 @@
 import { NetworkTrace } from './network/trace.js';
 import { wordHex, describeWord } from './runtime.js';
+import { parseImageDebugInfo } from './core/image-format.js';
 
 export const ipAddress = ip => Number((ip >> 10n) & 0xfffffn);
 export const ipPhase = ip => Number((ip >> 9n) & 1n);
 
 export function debugImage(image) {
-  const locations = new Map(), lines = new Map(), words = new Map(), globals = [];
-  // Code is replicated at the same address on all nodes. Keep node 0 once.
-  for (const row of image.split(/\r?\n/)) {
-    const match = row.match(/^\s*(0|\*)\s+([0-9a-f]+)\s+([0-9a-f]+)\s*(?:#\s*(.*))?$/i);
-    if (!match) continue;
-    const address = parseInt(match[2], 16), value = BigInt(`0x${match[3]}`), annotation = match[4] ?? '';
-    const source = annotation.match(/\| @source (\d+):(\d+)$/);
-    const entry = { address, value, annotation: annotation.replace(/\s*\| @source .*$/, '') };
-    if (source) {
-      entry.line = Number(source[1]); entry.column = Number(source[2]);
-      locations.set(address, entry);
-      if (!lines.has(entry.line)) lines.set(entry.line, []);
-      lines.get(entry.line).push(address);
-    }
-    words.set(address, entry);
-    const global = annotation.match(/^global (.+)\[(\d+)\]$/);
-    if (global) globals.push({ name: `${global[1]}[${global[2]}]`, address });
-  }
-  // A source breakpoint stops at the start of each contiguous region for its
-  // line, including a leading literal load. It does not fire at every opcode.
-  const entries = new Map();
-  const ordered = [...locations.values()].sort((a, b) => a.address - b.address);
-  let previous;
-  for (const entry of ordered) {
-    if (!previous || previous.line !== entry.line || previous.address + 1 !== entry.address) {
-      if (!entries.has(entry.line)) entries.set(entry.line, []);
-      entries.get(entry.line).push(entry.address);
-    }
-    previous = entry;
-  }
-  return { locations, lines, entries, words, globals };
+  return parseImageDebugInfo(image);
 }
 
 export class DebuggerController {
@@ -148,6 +119,16 @@ export class DebuggerController {
     return reason;
   }
 
+  resolvedBreakpoints() {
+    const resolved = [];
+    for (const bp of this.breakpoints.values()) {
+      if (!bp.enabled) continue;
+      const addresses = bp.line === undefined ? [bp.address] : this.info.entries.get(bp.line) ?? [];
+      for (const address of addresses) resolved.push({ node: bp.node, address, phase: bp.phase });
+    }
+    return resolved;
+  }
+
   async execute(mode = 'continue', cycles = 1) {
     if (this.running || !this.image) return;
     this.checkNode(this.selectedNode);
@@ -166,15 +147,26 @@ export class DebuggerController {
       if (initialBreakpoint && mode === 'continue') return this.stop(initialBreakpoint);
       while (elapsed < limit) {
         const traceBatch = this.simulator.configureNetworkBreaks?.(this.network.breakpoints.values());
+        const resolvedBps = this.resolvedBreakpoints();
+        const debugBatch = this.simulator.configureDebugStops?.({
+          breakpoints: resolvedBps,
+          watchpoints: [...this.watchpoints.values()],
+          breakOnFault: this.breakOnFault,
+        }) ?? false;
         // Bound work by wall time, including on a 512-node machine, so Pause
         // remains responsive. Every RTL cycle is checked for stop conditions.
         const until = performance.now() + 12;
         do {
           if (this.stopRequested) return this.stop({ type: 'paused', message: 'Execution paused.' });
           const previous = this.snapshot;
-          const batch = mode === 'continue' && !this.breakpoints.size && !this.watchpoints.size
-            && !this.breakOnFault && (traceBatch || ![...this.network.breakpoints.values()].some(bp => bp.enabled));
-          this.snapshot = batch && this.simulator.runBatch ? this.simulator.runBatch(Math.min(this.batchCycles,limit-elapsed)) : this.simulator.step(1);
+          const canAccelerateDebug = debugBatch || (!this.breakpoints.size && !this.watchpoints.size && !this.breakOnFault);
+          const canAccelerateNetwork = traceBatch || ![...this.network.breakpoints.values()].some(bp => bp.enabled);
+          const batch = mode === 'continue' && !this.suppressed && canAccelerateDebug && canAccelerateNetwork;
+          this.snapshot = batch && this.simulator.runBatch ? this.simulator.runBatch(Math.min(this.batchCycles, limit - elapsed)) : this.simulator.step(1);
+          if (this.suppressed) {
+            const suppressedStillAt = this.snapshot.nodes.some(node => node.atFetch && `${node.index}:${node.ip}:${node.retired}` === this.suppressed);
+            if (!suppressedStillAt) this.suppressed = null;
+          }
           elapsed += Number(this.snapshot.cycle - previous.cycle);
           const capture = this.simulator.drainTrace?.();
           const networkStop = capture ? this.network.consume(capture.events, capture.dropped) : null;

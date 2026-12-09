@@ -60,6 +60,6 @@ export function buildWindow(ide) {
       const reason = element('p', 'build-reason', step.rule !== 'phony' && !output.ready ? output.reason : record?.reason ?? (step.rule === 'phony' ? 'Builds its dependencies in order.' : 'Build checks input contents, recipe, and compiler identity.'));
       row.append(heading, inputs, reason, actions); targets.append(row);
     }
-  }); render();
+  }, { root }); render();
   return { id: 'build', title: 'BUILD', element: root, onFocus: () => select.focus() };
 }

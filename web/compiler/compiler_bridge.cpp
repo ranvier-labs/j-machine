@@ -1,5 +1,6 @@
 #include <lean/lean.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,11 @@ std::uint32_t g_status = 1;
 std::uint32_t pointer32(const void* pointer) {
   return static_cast<std::uint32_t>(
       reinterpret_cast<std::uintptr_t>(pointer));
+}
+
+std::size_t leanStringBytes(b_lean_obj_arg text) {
+  const std::size_t size = lean_string_size(text);
+  return size > 0 ? size - 1 : 0;
 }
 
 }  // namespace
@@ -55,7 +61,7 @@ LEAN_EXPORT lean_object* jmc_mesh_string(std::uint32_t length) {
 
 LEAN_EXPORT std::uint32_t jmc_store_output(
     std::uint32_t world, std::uint32_t status, b_lean_obj_arg text) {
-  g_output.assign(lean_string_cstr(text), lean_string_size(text) - 1);
+  g_output.assign(lean_string_cstr(text), leanStringBytes(text));
   g_status = status;
   return world;
 }
@@ -64,7 +70,7 @@ LEAN_EXPORT std::uint32_t jmc_store_output(
 // exhausts linear memory under the wasm backend.
 LEAN_EXPORT std::uint32_t jmc_append_output(
     std::uint32_t world, b_lean_obj_arg text) {
-  g_output.append(lean_string_cstr(text), lean_string_size(text) - 1);
+  g_output.append(lean_string_cstr(text), leanStringBytes(text));
   return world;
 }
 
@@ -82,11 +88,18 @@ LEAN_EXPORT std::uint32_t jmc_emit_word(
           address, value_high, value_low)
       : std::snprintf(prefix, sizeof prefix, "%u  %05x  %x%08x  # ",
           node, address, value_high, value_low);
-  g_output.append(prefix, static_cast<std::size_t>(length));
-  g_output.append(
-      lean_string_cstr(annotation), lean_string_size(annotation) - 1);
+  if (length > 0) {
+    const std::size_t clamped = std::min(static_cast<std::size_t>(length), sizeof(prefix) - 1);
+    g_output.append(prefix, clamped);
+  }
+  g_output.append(lean_string_cstr(annotation), leanStringBytes(annotation));
   g_output.push_back('\n');
   return world;
+}
+
+LEAN_EXPORT void jmc_release_output() {
+  g_output.clear();
+  g_output.shrink_to_fit();
 }
 
 LEAN_EXPORT std::uint32_t jmc_output_status() {

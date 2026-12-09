@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "build": "node build_frontend.mjs",
-    "test": "node --test tests/compiler.test.mjs tests/lsp.test.mjs tests/debugger.test.mjs tests/workspace.test.mjs tests/ide.test.mjs tests/build.test.mjs tests/network.test.mjs tests/keyboard.test.mjs tests/graphics.test.mjs tests/documentation.test.mjs tests/parts.test.mjs",
+    "test": "node --test tests/compiler.test.mjs tests/lsp.test.mjs tests/debugger.test.mjs tests/workspace.test.mjs tests/ide.test.mjs tests/build.test.mjs tests/network.test.mjs tests/keyboard.test.mjs tests/graphics.test.mjs tests/documentation.test.mjs tests/parts.test.mjs tests/workbench_fixes.test.mjs",
+    "test:unit": "node --test tests/workspace.test.mjs tests/keyboard.test.mjs tests/documentation.test.mjs tests/parts.test.mjs tests/workbench_fixes.test.mjs",
     "test:examples": "node tests/compiler_examples.mjs",
     "examples:render": "node render_examples.mjs",
     "lsp": "node lsp/stdio.mjs",
@@ -17,7 +18,7 @@
     "monaco-editor": "0.56.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.63.0",
+    "@playwright/test": "1.63.0",
     "esbuild": "0.28.2"
   }
 }

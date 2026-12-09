@@ -94,12 +94,21 @@ index 608dffa969..dd16789239 100644
            return argInstrs ++ #[.returnCall idx symbol]
          | .error _ => pure ()
    match body with
-@@ -946,6 +953,23 @@ private def emitPackedArgsPrologue (layout : ObjectLayout) (argsLocal : Nat)
+@@ -946,6 +953,32 @@ private def emitPackedArgsPrologue (layout : ObjectLayout) (argsLocal : Nat)
        ]
      return code
  
 +private def isCachedConstant (decl : Decl) : Bool :=
 +  decl.params.isEmpty && decl.resultType.isObj
++
++private def findCachedConstantIndex? (funcs : Array Decl) (target : Name) : Option Nat := Id.run do
++  let mut index := 0
++  for decl in funcs do
++    if isCachedConstant decl then
++      if decl.name == target then
++        return some index
++      index := index + 1
++  return none
 +
 +-- IR references to closed terms borrow a persistent value. Re-evaluating a
 +-- closed term on every reference leaks the reference retained by the caller's
@@ -118,7 +127,7 @@ index 608dffa969..dd16789239 100644
  private def encodeFunction (cfg : EmitConfig) (env : Environment) (imports : Array ImportSpec)
      (funcs : Array Decl) (strings : Array String) (dataSymbolBase : Nat) (decl : Decl) :
      Except String EncodedFunction := do
-@@ -991,7 +1015,18 @@ private def encodeFunction (cfg : EmitConfig) (env : Environment) (imports : Arr
+@@ -991,7 +1024,17 @@ private def encodeFunction (cfg : EmitConfig) (env : Environment) (imports : Arr
      else
        bodyLocalTypes.push .uint32
    let locals ← packLocals localTypes
@@ -127,8 +136,7 @@ index 608dffa969..dd16789239 100644
 +  let bodyCfg := if cached then { cfg with emitTailCalls := false } else cfg
 +  let mut bodyInstrs ← emitBody bodyCfg env imports funcs strings dataSymbolBase #[] varTypes vars scratch body
 +  if cached then
-+    let constants := funcs.filter isCachedConstant
-+    let some index := constants.findIdx? (·.name == decl.name)
++    let some index := findCachedConstantIndex? funcs decl.name
 +      | throw "WebAssembly backend: missing closed-term storage"
 +    let address := Instr.i32ConstReloc 4 (dataSymbolBase + strings.size + index) (some 0)
 +    let mark ← lookupRuntime imports "lean_mark_persistent"
@@ -138,7 +146,7 @@ index 608dffa969..dd16789239 100644
    let instrs := unpackPrologue ++ bodyInstrs
    let code := encodeBody instrs
    let bodyBytes := Encoding.append locals code.bytes
-@@ -1098,9 +1133,9 @@ private def findWholeProgramDecl? (env : Environment) (name : Name) : Option Dec
+@@ -1098,9 +1141,9 @@ private def findWholeProgramDecl? (env : Environment) (name : Name) : Option Dec
  private def runtimeExportRoots : List Name :=
    [``List.toArrayImpl, ``Array.toListImpl]
  
@@ -151,7 +159,7 @@ index 608dffa969..dd16789239 100644
  private def withCAbiSignature : Decl → Decl
    | .fdecl name params result body info =>
      .fdecl name (params.map fun p => if p.ty == .erased then { p with ty := .tobject } else p)
-@@ -1118,7 +1153,7 @@ private partial def collectWholeProgramDecls (env : Environment) (pending : List
+@@ -1118,7 +1161,7 @@ private partial def collectWholeProgramDecls (env : Environment) (pending : List
        let seen := seen.insert name
        match findWholeProgramDecl? env name with
        | some decl@(.fdecl ..) =>
@@ -160,7 +168,7 @@ index 608dffa969..dd16789239 100644
          collectWholeProgramDecls env (collectUsedFunctions decl ++ pending) seen (funcs.push decl)
        | _ => collectWholeProgramDecls env pending seen funcs
  
-@@ -1131,7 +1166,7 @@ def emitWasmWithConfig (cfg : EmitConfig) (env : Environment) (modName : Name) :
+@@ -1131,7 +1174,7 @@ def emitWasmWithConfig (cfg : EmitConfig) (env : Environment) (modName : Name) :
      Except String ByteArray := do
    if cfg.layout.ptrSize != 4 then
      throw "WebAssembly backend: only wasm32 object layout is supported until the runtime is ported"
@@ -169,7 +177,7 @@ index 608dffa969..dd16789239 100644
    let rootFuncs ← validateDecls decls
    let funcs ← validateDecls <| if cfg.wholeProgram then wholeProgramDecls env rootFuncs else rootFuncs
    let mut imports ← gatherImports env funcs
-@@ -1139,6 +1174,9 @@ def emitWasmWithConfig (cfg : EmitConfig) (env : Environment) (modName : Name) :
+@@ -1139,6 +1182,9 @@ def emitWasmWithConfig (cfg : EmitConfig) (env : Environment) (modName : Name) :
      for imported in env.imports do
        imports := ensureRuntimeImport imports (moduleInitName env imported.module) #[.uint8] .object
    imports := ensureRuntimeImport imports "lean_wasm_init_ok" #[] .object
@@ -179,7 +187,7 @@ index 608dffa969..dd16789239 100644
    let strings := collectStrings funcs
    let dataSymbolBase := imports.size + funcs.size + 1
    let exported := rootFuncs.filter fun decl => (exportName? env decl).isSome
-@@ -1198,15 +1236,18 @@ def emitWasmWithConfig (cfg : EmitConfig) (env : Environment) (modName : Name) :
+@@ -1198,15 +1244,18 @@ def emitWasmWithConfig (cfg : EmitConfig) (env : Environment) (modName : Name) :
    let mut sections : Array Wasm.Section := #[
      ⟨0x01, typePayload⟩, ⟨0x02, importPayload⟩, ⟨0x03, functionPayload⟩,
      ⟨0x07, exportPayload⟩, ⟨0x09, elementPayload⟩]
@@ -202,7 +210,7 @@ index 608dffa969..dd16789239 100644
      sections := sections.push ⟨0x0b, dataPayload⟩
    let module : Wasm.Module := { sections }
    let importSymbols := imports.mapIdx fun idx spec =>
-@@ -1216,11 +1257,15 @@ def emitWasmWithConfig (cfg : EmitConfig) (env : Environment) (modName : Name) :
+@@ -1216,11 +1265,15 @@ def emitWasmWithConfig (cfg : EmitConfig) (env : Environment) (modName : Name) :
        exported := (exportName? env decl).isSome : Wasm.Object.FunctionSymbol }
    let symbols := symbols.push {
      name := initName, functionIndex := imports.size + funcs.size, global := true }

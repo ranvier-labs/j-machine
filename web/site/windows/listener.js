@@ -45,7 +45,7 @@ export function listenerWindow(ide) {
     }));
     prompt.textContent = `${ide.cwd.replace(/^\/home\/user(?=\/|$)/, '~')}>`; prompt.title = ide.cwd;
     if (atEnd && !log.contains(document.activeElement)) log.scrollTop = log.scrollHeight;
-  }); render();
+  }, { root }); render();
   return { id: 'listener', title: 'LISTENER', element: root, onFocus: () => input.focus(), insert: (value, replace = false) => {
     if (replace) input.value = value;
     else { const start = input.selectionStart, end = input.selectionEnd; input.setRangeText(`${start && !/\s/.test(input.value[start - 1]) ? ' ' : ''}${value}`, start, end, 'end'); }

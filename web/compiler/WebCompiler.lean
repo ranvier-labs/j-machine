@@ -10,6 +10,13 @@ import all JMachineC.AST
 import all JMachineC.Lexer
 import all JMachineC.MDP
 import all JMachineC.Parser
+import all JMachineC.ABI
+import all JMachineC.Layout
+import all JMachineC.Sema
+import all JMachineC.Emitter
+import all JMachineC.Lower
+import all JMachineC.Runtime
+import all JMachineC.Link
 import all JMachineC.Codegen
 
 open JMachineC
@@ -95,6 +102,7 @@ def compileForBrowser (sourceLength nodeCount meshLength : UInt32) : UInt32 :=
           meshX := meshX
           meshY := meshY
           meshZ := meshZ
-          sourceMap := true } with
+          sourceMap := true
+          materializeWords := false } with
       | .error error => fail s!"{error}"
       | .ok compilation => storeImage compilation

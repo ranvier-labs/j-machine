@@ -10,16 +10,20 @@
 //   node web/tests/simulator_variants.mjs
 
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseImage } from "../site/core/image-format.js";
+import { CompilerWasm } from "../site/runtime.js";
 
 const here = new URL(".", import.meta.url);
 const dist = new URL("../dist/", here);
 const root = new URL("../../", here);
 const distPath = fileURLToPath(dist);
-const jmc = fileURLToPath(new URL("compiler/.lake/build/bin/jmc", root));
+const defaultJmc = fileURLToPath(new URL("compiler/.lake/build/bin/jmc", root));
+const jmc = process.env.JMC_BIN ?? (existsSync(defaultJmc) ? defaultJmc : null);
 const factorialSource = fileURLToPath(
   new URL("compiler/examples/factorial.c", root),
 );
@@ -38,37 +42,22 @@ const SNAPSHOT_NODE_WORDS = 32;
 const RESULT_ADDRESS = 0x300;
 const EXPECTED_RESULT = 0x1000002d0n; // INT(720)
 
-function parseImage(imageText, physicalNodes) {
-  const words = [];
-  for (const [index, original] of imageText.split(/\r?\n/).entries()) {
-    const line = original.split("#", 1)[0].trim();
-    if (!line) continue;
-    const fields = line.split(/\s+/);
-    if (fields.length !== 3) {
-      throw new Error(`image line ${index + 1}: expected NODE ADDRESS WORD`);
-    }
-    const [nodeText, addressText, valueText] = fields;
-    const address = Number.parseInt(addressText, 16);
-    const value = BigInt(`0x${valueText}`);
-    const nodes = nodeText === "*"
-      ? Array.from({ length: physicalNodes }, (_, node) => node)
-      : [Number.parseInt(nodeText, 10)];
-    for (const node of nodes) {
-      if (!Number.isInteger(node) || node < 0 || node >= physicalNodes) {
-        throw new Error(`image line ${index + 1}: node out of range`);
-      }
-      words.push({ node, address, value });
-    }
-  }
-  return words;
-}
-
 const { variants } = JSON.parse(
   await readFile(new URL("variants.json", dist), "utf8"),
 );
 if (!Array.isArray(variants) || variants.length === 0) {
   throw new Error("dist/variants.json lists no simulator variants");
 }
+
+let wasmCompiler = null;
+if (!jmc) {
+  const compilerWasmUrl = new URL("compiler.wasm", dist);
+  if (!existsSync(compilerWasmUrl)) {
+    throw new Error("Set JMC_BIN or build compiler/.lake/build/bin/jmc or web/dist/compiler.wasm");
+  }
+  wasmCompiler = await CompilerWasm.fromBytes(await readFile(compilerWasmUrl));
+}
+const factorialText = await readFile(factorialSource, "utf8");
 
 const scratch = await mkdtemp(join(tmpdir(), "jmc-variant-images-"));
 try {
@@ -77,14 +66,20 @@ try {
     const mesh = MESH_DIMS.get(nodes);
     if (!mesh) throw new Error(`no mesh geometry known for ${nodes} nodes`);
 
-    const imagePath = join(scratch, `factorial_${nodes}.image`);
-    execFileSync(jmc, [
-      factorialSource,
-      "-o", imagePath,
-      "--nodes", String(nodes),
-      "--mesh", mesh,
-    ]);
-    const words = parseImage(await readFile(imagePath, "utf8"), nodes);
+    let imageText;
+    if (jmc) {
+      const imagePath = join(scratch, `factorial_${nodes}.image`);
+      execFileSync(jmc, [
+        factorialSource,
+        "-o", imagePath,
+        "--nodes", String(nodes),
+        "--mesh", mesh,
+      ]);
+      imageText = await readFile(imagePath, "utf8");
+    } else {
+      imageText = wasmCompiler.compile(factorialText, nodes, mesh);
+    }
+    const words = parseImage(imageText, nodes);
 
     const createModule = (
       await import(pathToFileURL(join(distPath, variant.js)).href)

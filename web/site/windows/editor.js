@@ -45,6 +45,6 @@ export function editorWindow(ide) {
     const count = [...ide.diagnostics.values()].reduce((n, items) => n + items.length, 0);
     info.textContent = ide.ready ? count ? `${count} problem${count === 1 ? '' : 's'}` : 'JMC / ready' : 'Starting compiler…';
     info.classList.toggle('error-text', count > 0);
-  }); render();
+  }, { root }); render();
   return { id: 'editor', title: 'EDITOR', element: root, editor, onFocus: () => editor.focus(), onResize: () => editor.layout() };
 }

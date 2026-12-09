@@ -1,4 +1,6 @@
 export const FILESYSTEM_KEY = 'jmc.filesystem.v2';
+const ARTIFACT_DB = 'jmc.artifacts.v1';
+const ARTIFACT_STORE = 'files';
 
 export function normalizePath(value, cwd = '/home/user') {
   if (typeof value !== 'string' || /[\0-\x1f]/.test(value)) throw new Error('Invalid pathname.');
@@ -15,9 +17,123 @@ export const basename = path => path.split('/').filter(Boolean).at(-1) ?? '/';
 export const dirname = path => normalizePath(path).split('/').slice(0, -1).join('/') || '/';
 const within = (path, parent) => path === parent || path.startsWith(`${parent}/`);
 const fresh = () => ({ version: 2, entries: { '/': { kind: 'directory', created: 0 } }, trash: [], session: {} });
+const isExampleFile = path => path.startsWith('/examples/');
+const isBuildArtifact = (path, entry) => path.startsWith('/build/') && entry?.kind === 'file' && !!entry.generated;
+
+function openArtifactDb() {
+  const idb = globalThis.indexedDB;
+  if (!idb) return Promise.resolve(null);
+  return new Promise(resolve => {
+    try {
+      const request = idb.open(ARTIFACT_DB, 1);
+      request.onupgradeneeded = () => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(ARTIFACT_STORE)) db.createObjectStore(ARTIFACT_STORE);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbPut(path, entry) {
+  const db = await openArtifactDb();
+  if (!db) return;
+  return new Promise(resolve => {
+    try {
+      const tx = db.transaction(ARTIFACT_STORE, 'readwrite');
+      tx.objectStore(ARTIFACT_STORE).put(entry, path);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); resolve(); };
+    } catch {
+      try { db.close(); } catch {}
+      resolve();
+    }
+  });
+}
+
+async function idbDelete(path) {
+  const db = await openArtifactDb();
+  if (!db) return;
+  return new Promise(resolve => {
+    try {
+      const tx = db.transaction(ARTIFACT_STORE, 'readwrite');
+      tx.objectStore(ARTIFACT_STORE).delete(path);
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); resolve(); };
+    } catch {
+      try { db.close(); } catch {}
+      resolve();
+    }
+  });
+}
+
+async function idbGetAll() {
+  const db = await openArtifactDb();
+  if (!db) return new Map();
+  return new Promise(resolve => {
+    const result = new Map();
+    try {
+      const tx = db.transaction(ARTIFACT_STORE, 'readonly');
+      const store = tx.objectStore(ARTIFACT_STORE);
+      const cursorReq = store.openCursor();
+      cursorReq.onsuccess = () => {
+        const cursor = cursorReq.result;
+        if (cursor) {
+          result.set(cursor.key, cursor.value);
+          cursor.continue();
+        } else {
+          db.close();
+          resolve(result);
+        }
+      };
+      cursorReq.onerror = () => { db.close(); resolve(result); };
+    } catch {
+      try { db.close(); } catch {}
+      resolve(result);
+    }
+  });
+}
+
+export async function clearArtifactStore() {
+  const db = await openArtifactDb();
+  if (!db) return;
+  return new Promise(resolve => {
+    try {
+      const tx = db.transaction(ARTIFACT_STORE, 'readwrite');
+      tx.objectStore(ARTIFACT_STORE).clear();
+      tx.oncomplete = () => { db.close(); resolve(); };
+      tx.onerror = () => { db.close(); resolve(); };
+    } catch {
+      try { db.close(); } catch {}
+      resolve();
+    }
+  });
+}
+
+function stripEphemeral(data) {
+  const entries = {};
+  for (const [path, entry] of Object.entries(data.entries)) {
+    if (isExampleFile(path) || isBuildArtifact(path, entry)) continue;
+    entries[path] = entry;
+  }
+  const trash = data.trash.map(item => {
+    const kept = {};
+    for (const [path, entry] of Object.entries(item.entries ?? {})) {
+      if (!isExampleFile(path) && !isBuildArtifact(path, entry)) kept[path] = entry;
+    }
+    return { ...item, entries: kept };
+  }).filter(item => Object.keys(item.entries).length > 0);
+  return { ...data, entries, trash };
+}
 
 // All mutations commit atomically. A quota/storage failure leaves both the
 // in-memory filesystem and the last persisted filesystem unchanged.
+// Read-only `/examples/` files live in memory (remounted from static assets on
+// boot) and generated `/build/` artifacts spill to IndexedDB when available so
+// `localStorage` holds only compact user source files and workspace metadata.
 export class VirtualFilesystem {
   constructor(storage, key = FILESYSTEM_KEY) {
     this.storage = storage; this.key = key; this.listeners = new Set();
@@ -36,14 +152,47 @@ export class VirtualFilesystem {
     } else this.data = fresh();
   }
   onChange(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
+  async hydrateArtifacts() {
+    const stored = await idbGetAll();
+    if (!stored.size) return;
+    let added = false;
+    for (const [path, entry] of stored) {
+      if (!isBuildArtifact(path, entry) || this.data.entries[path]) continue;
+      let dir = dirname(path);
+      const missing = [];
+      while (dir !== '/' && !this.data.entries[dir]) { missing.push(dir); dir = dirname(dir); }
+      for (const d of missing.reverse()) this.data.entries[d] = { kind: 'directory', created: entry.created ?? Date.now() };
+      this.data.entries[path] = entry;
+      added = true;
+    }
+    if (added) for (const listener of this.listeners) listener({ type: 'hydrate' });
+  }
+  syncArtifacts(prevEntries, nextEntries) {
+    if (!globalThis.indexedDB) return;
+    for (const [path, entry] of Object.entries(nextEntries)) {
+      if (isBuildArtifact(path, entry) && prevEntries[path] !== entry) {
+        idbPut(path, structuredClone(entry));
+      }
+    }
+    for (const [path, entry] of Object.entries(prevEntries)) {
+      if (isBuildArtifact(path, entry) && !isBuildArtifact(path, nextEntries[path])) {
+        idbDelete(path);
+      }
+    }
+  }
   commit(type, update, detail = {}) {
     if (this.storage && (this.storage.getItem(this.key) ?? null) !== this.persisted) throw new Error('Files changed in another tab. Export any local edits, then reload this tab to use the latest filesystem.');
+    const prevEntries = this.data.entries;
     const next = structuredClone(this.data);
     const result = update(next);
-    const serialized = JSON.stringify(next);
-    try { this.storage?.setItem(this.key, serialized); }
-    catch { throw new Error('The filesystem could not be saved. Export files to keep a separate copy; this operation was not applied.'); }
-    this.data = next; this.persisted = serialized;
+    const serialized = JSON.stringify(stripEphemeral(next));
+    if (serialized !== this.persisted) {
+      try { this.storage?.setItem(this.key, serialized); }
+      catch { throw new Error('The filesystem could not be saved. Export files to keep a separate copy; this operation was not applied.'); }
+      this.persisted = serialized;
+    }
+    this.data = next;
+    this.syncArtifacts(prevEntries, next.entries);
     for (const listener of this.listeners) listener({ type, ...detail });
     return result;
   }
@@ -181,17 +330,27 @@ export class VirtualFilesystem {
     return item.path;
   }
   setSession(session) { this.commit('session', data => { data.session = { ...data.session, ...session }; }); }
-  export() { return JSON.stringify(this.data, null, 2); }
+  export() { return JSON.stringify(stripEphemeral(this.data), null, 2); }
 
   mountExamples(examples) {
-    const changed = examples.filter(e => this.data.entries[`/examples/${e.file}`]?.content !== e.source);
-    if (!changed.length) return;
-    this.commit('examples', data => {
-      for (const e of changed) data.entries[`/examples/${e.file}`] = {
-        kind: 'file', content: e.source, readOnly: true, metadata: { nodes: Math.max(2,e.nodes), blurb:e.blurb },
-        revision: 1, history: [], created: Date.now(), modified: Date.now(),
-      };
-    });
+    this.data.entries['/examples'] ??= { kind: 'directory', readOnly: true, created: Date.now() };
+    this.data.entries['/examples'].readOnly = true;
+    const expected = new Set(examples.map(e => `/examples/${e.file}`));
+    let changed = false;
+    for (const path of Object.keys(this.data.entries)) {
+      if (isExampleFile(path) && !expected.has(path)) { delete this.data.entries[path]; changed = true; }
+    }
+    for (const e of examples) {
+      const path = `/examples/${e.file}`;
+      if (this.data.entries[path]?.content !== e.source) {
+        this.data.entries[path] = {
+          kind: 'file', content: e.source, readOnly: true, metadata: { nodes: Math.max(2, e.nodes), blurb: e.blurb },
+          revision: 1, history: [], created: Date.now(), modified: Date.now(),
+        };
+        changed = true;
+      }
+    }
+    if (changed) for (const listener of this.listeners) listener({ type: 'examples' });
   }
   seed(examples, legacy) {
     if (this.data.seeded) return;

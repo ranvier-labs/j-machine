@@ -14,9 +14,30 @@ export function syncCommandButton(node, ide, id, { label = false } = {}) {
   node.title = node.ariaLabel = `${title}${state.keys?.length ? ` (${state.keys.join(' / ')})` : ''}`;
   return state;
 }
-export function observe(ide, types, update) {
+
+const elementObservers = new WeakMap();
+
+function isHiddenRoot(root) {
+  if (!root) return false;
+  if (root.isConnected === false) return true;
+  if (root.hidden) return true;
+  if (typeof root.closest === 'function' && root.closest('[hidden]')) return true;
+  return false;
+}
+
+export function flushObservers(root) {
+  const list = elementObservers.get(root);
+  if (!list) return;
+  for (const catchUp of list) catchUp();
+}
+
+export function observe(ide, types, update, options = {}) {
+  const root = options && typeof options === 'object' && 'root' in options ? options.root : null;
+  let dirty = false;
   const render = () => {
-    const active = document.activeElement, frame = active?.closest?.('[data-window]');
+    dirty = false;
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const frame = active?.closest?.('[data-window]');
     const identity = active?.dataset?.focusKey, label = active?.getAttribute?.('aria-label');
     update();
     if (frame?.isConnected && !active.isConnected) {
@@ -25,14 +46,46 @@ export function observe(ide, types, update) {
     }
   };
   let pending = false, frame, timer;
-  const flush = () => { if (!pending) return; pending = false; cancelAnimationFrame(frame); clearTimeout(timer); render(); };
-  ide.on(types, () => {
-    if (pending) return; pending = true;
-    frame = requestAnimationFrame(flush);
+  const flush = () => {
+    if (!pending) return;
+    pending = false;
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    if (isHiddenRoot(root)) {
+      dirty = true;
+      return;
+    }
+    render();
+  };
+  const catchUp = () => {
+    if (!dirty || isHiddenRoot(root)) return;
+    render();
+  };
+  if (root) {
+    let list = elementObservers.get(root);
+    if (!list) { list = new Set(); elementObservers.set(root, list); }
+    list.add(catchUp);
+  }
+  const unsubscribe = ide.on(types, () => {
+    if (isHiddenRoot(root)) {
+      dirty = true;
+      return;
+    }
+    if (pending) return;
+    pending = true;
+    if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(flush);
     // Background tabs may suspend animation frames while a build is still
     // completing. Keep their listener and accessible state current as well.
     timer = setTimeout(flush, 50);
   });
+  render.flushIfDirty = catchUp;
+  render.isDirty = () => dirty;
+  render.dispose = () => {
+    unsubscribe();
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    elementObservers.get(root)?.delete(catchUp);
+  };
   return render;
 }
 export function canvasContext(canvas) {

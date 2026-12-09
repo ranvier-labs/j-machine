@@ -15,7 +15,7 @@ export default defineConfig({
   webServer: {
     command: 'python3 -m http.server 8017 --bind 127.0.0.1 --directory dist',
     url: 'http://127.0.0.1:8017/index.html',
-    reuseExistingServer: true,
+    reuseExistingServer: !process.env.CI,
   },
   // The installed Google Chrome by default: it supports the Wasm exception
   // and tail-call features the engines need, and avoids a browser download.

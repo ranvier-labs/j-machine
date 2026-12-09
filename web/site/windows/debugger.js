@@ -16,22 +16,21 @@ export function debuggerWindow(ide) {
   const status = element('div', 'debug-status'), tag = element('span', 'state-tag', 'BOOT'), reason = element('span', '', 'Build and load a project image, or compile a C buffer.'); status.append(tag, reason);
   const scroll = element('div', 'debug-scroll'), options = element('div', 'debug-options'), nodeLabel = element('label', '', 'NODE '), node = element('select'); node.ariaLabel = 'Inspect machine node'; nodeLabel.append(node);
   node.onchange = () => ide.perform(() => ide.selectNode(Number(node.value)));
-  const faultLabel = element('label'), fault = element('input'); fault.type = 'checkbox'; fault.onchange = () => { ide.breakOnFault = fault.checked; if (ide.debug) ide.debug.breakOnFault = fault.checked; }; faultLabel.append(fault, document.createTextNode(' Break on handled faults')); options.append(nodeLabel, faultLabel);
-  const budgetLabel = element('label', '', 'Cycle budget '), budget = element('input'); budget.type='number';budget.min='1';budget.max='100000000';budget.value='10000000';budget.ariaLabel='Execution cycle budget';budget.style.width='100px';
-  budget.onchange=()=>ide.perform(()=>{const n=Number(budget.value);if(!Number.isSafeInteger(n)||n<1||n>100000000)throw new Error('Cycle budget must be between 1 and 100,000,000.');if(ide.debug)ide.debug.maxCycles=n;});budgetLabel.append(budget);options.append(budgetLabel);
+  const faultLabel = element('label'), fault = element('input'); fault.type = 'checkbox'; fault.onchange = () => { ide.setBreakOnFault(fault.checked); }; faultLabel.append(fault, document.createTextNode(' Break on handled faults')); options.append(nodeLabel, faultLabel);
+  const budgetLabel = element('label', '', 'Cycle budget '), budget = element('input'); budget.type = 'number'; budget.min = '1'; budget.max = '100000000'; budget.value = String(ide.maxCycles); budget.ariaLabel = 'Execution cycle budget'; budget.style.width = '100px';
+  budget.onchange = () => ide.perform(() => { ide.setMaxCycles(Number(budget.value)); }); budgetLabel.append(budget); options.append(budgetLabel);
   const context = element('div', 'subheading'), registers = element('div', 'registers');
   const breakpointSection = element('section', 'debug-section'), breakpointHeader = element('div', 'subheading'), breakpointLabel = element('span', '', 'SOURCE BREAKPOINTS');
   breakpointHeader.append(breakpointLabel, button('+ Cursor', 'Toggle breakpoint at editor cursor (F9)', () => ide.perform(() => ide.toggleBreakpoint(ide.editor.editor.getPosition()?.lineNumber))));
   const breakpoints = element('ul', 'compact-list'), addressForm = element('form', 'inline-form'), address = element('input'), addAddress = element('button', '', '+ IP');
   address.placeholder = 'Instruction address, hex'; address.ariaLabel = 'Instruction breakpoint address in hex'; address.maxLength = 7; addressForm.append(address, addAddress);
   addressForm.onsubmit = event => { event.preventDefault(); ide.perform(() => {
-    if (!ide.debug) throw new Error('Load a machine first.');
-    ide.addressBreakpoints.push({ address: parseAddress(address.value), node: ide.selectedNode }); ide.bindBreakpoints(); address.value = ''; render();
+    ide.addAddressBreakpoint(parseAddress(address.value), ide.selectedNode); address.value = '';
   }); };
   breakpointSection.append(breakpointHeader, breakpoints, addressForm);
   const memorySection = element('section', 'debug-section'), memoryHeader = element('div', 'subheading', 'MEMORY / SELECTED NODE'), memoryForm = element('form', 'inline-form');
   const memoryAddress = element('input'); memoryAddress.value = '00300'; memoryAddress.ariaLabel = 'Memory address in hex'; memoryAddress.maxLength = 7;
-  const read = element('button', '', 'Read'), watch = button('Watch', 'Break when this memory word changes', () => ide.perform(() => { ide.debug.addWatchpoint(ide.selectedNode, parseAddress(memoryAddress.value)); render(); }));
+  const read = element('button', '', 'Read'), watch = button('Watch', 'Break when this memory word changes', () => ide.perform(() => { ide.addWatchpoint(ide.selectedNode, parseAddress(memoryAddress.value)); }));
   const memoryValue = element('div', 'peek-result'), raw = element('strong', '', '—'), decoded = element('span'), watches = element('ul', 'compact-list'); memoryValue.append(raw, decoded); memoryForm.append(memoryAddress, read, watch);
   const readMemory = () => { if (!ide.debug) return; const value = ide.simulator.peek(ide.selectedNode, parseAddress(memoryAddress.value)); raw.textContent = wordHex(value); decoded.textContent = describeWord(value); };
   memoryForm.onsubmit = event => { event.preventDefault(); ide.perform(readMemory); };
@@ -45,6 +44,8 @@ export function debuggerWindow(ide) {
     run.classList.toggle('running', running);
     for (const [control,command] of [[source,'step-source'],[instruction,'step-instruction'],[cycle,'step-cycle'],[hundred,'step-100'],[reset,'reset'],[restart,'restart']]) syncCommandButton(control,ide,command);
     for (const control of [read, watch, addAddress, node]) control.disabled = !debug || running || ide.busy;
+    fault.checked = !!ide.breakOnFault;
+    if (document.activeElement !== budget) budget.value = String(ide.maxCycles);
     loaded.textContent = ide.compiledPath ? `${ide.simulator.nodes} NODES · ${ide.compiledPath}${ide.stale ? ' · SOURCE CHANGED' : ''}` : 'No image loaded'; loaded.disabled = !ide.compiledPath || !ide.fs.exists(ide.compiledPath);
     loaded.classList.toggle('error-text', ide.stale);
     tag.textContent = ide.busy ? 'BUSY' : running ? 'RUN' : ide.loadFailure ? 'LOAD FAILED' : ide.stale ? 'STALE' : debug?.stopReason.type.toUpperCase() ?? 'BOOT';
@@ -65,14 +66,14 @@ export function debuggerWindow(ide) {
       row.append(button(`L${bp.line} · ${bound ? 'bound' : 'pending'}`, `Reveal breakpoint on line ${bp.line}`, () => ide.perform(() => ide.reveal(ide.activePath, bp.line)), 'text-button'), button('×', `Remove source breakpoint on line ${bp.line}`, () => ide.perform(() => ide.toggleBreakpoint(bp.line)), 'text-button')); return row;
     }));
     for (const bp of ide.addressBreakpoints) {
-      const row = element('li'); row.append(element('span', '', `N${bp.node} IP ${hexAddress(bp.address)}`), button('×', 'Remove instruction breakpoint', () => { ide.addressBreakpoints = ide.addressBreakpoints.filter(item => item !== bp); ide.bindBreakpoints(); render(); }, 'text-button')); breakpoints.append(row);
+      const row = element('li'); row.append(element('span', '', `N${bp.node} IP ${hexAddress(bp.address)}`), button('×', 'Remove instruction breakpoint', () => { ide.removeAddressBreakpoint(bp); }, 'text-button')); breakpoints.append(row);
     }
     if (!breakpoints.children.length) breakpoints.append(element('li', 'empty-state', 'Click the editor gutter or press F9.'));
     watches.replaceChildren(...[...(debug?.watchpoints.values() ?? [])].map(item => {
       const row = element('li'), value = ide.simulator.peek(item.node, item.address);
-      row.append(element('span', '', `N${item.node}:${hexAddress(item.address)} ${describeWord(value)}`), button('×', 'Remove memory watch', () => { debug.watchpoints.delete(item.id); render(); }, 'text-button')); return row;
+      row.append(element('span', '', `N${item.node}:${hexAddress(item.address)} ${describeWord(value)}`), button('×', 'Remove memory watch', () => { ide.removeWatchpoint(item.id); }, 'text-button')); return row;
     }));
     if (!watches.children.length) watches.append(element('li', 'empty-state', 'No memory watches.'));
-  }); render();
+  }, { root }); render();
   return { id: 'debugger', title: 'DEBUGGER', element: root, onFocus: () => run.focus() };
 }

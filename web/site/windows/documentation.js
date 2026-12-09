@@ -1,5 +1,6 @@
 import { element, button } from './common.js';
-import { TOPICS, blocks, inline, linkTarget, topicLocation, topicById, searchTopics, ReadingHistory } from '../documentation/manual.js';
+import { TOPICS, blocks, topicLocation, topicById, searchTopics, ReadingHistory } from '../documentation/manual.js';
+import { renderMarkdown, ideLink } from '../documentation/markdown.js';
 
 export function documentationWindow(ide) {
   const root = element('div', 'documentation-window'), toolbar = element('nav', 'documentation-toolbar');
@@ -18,25 +19,10 @@ export function documentationWindow(ide) {
   const topics = element('nav', 'documentation-topics'); topics.ariaLabel = 'Documentation topics';
   sidebar.append(search, count, topics); body.append(sidebar, article); root.append(toolbar, body);
 
-  function link(label, href) {
-    const target = linkTarget(href), node = element('a', '', label);
-    if (!target) return document.createTextNode(label);
-    node.href = target.type === 'documentation' ? '?help=' + encodeURIComponent(target.topic + (target.anchor ? '#' + target.anchor : '')) : '#' + href;
-    node.title = target.type === 'file' ? 'Open ' + target.path : target.type === 'command' ? 'IDE action: ' + target.command : 'Read ' + topicById(target.topic).title;
-    node.onclick = event => {
-      event.preventDefault();
-      ide.perform(() => {
-        if (target.type === 'documentation') open(target.topic + (target.anchor ? '#' + target.anchor : ''));
-        else if (target.type === 'file') ide.openFile(target.path);
-        else ide.services.command(target.command);
-      });
-    };
-    return node;
-  }
-  function prose(node, text) {
-    for (const part of inline(text)) node.append(part.type === 'link' ? link(part.text, part.href) : part.type === 'code' ? element('code', '', part.text) : document.createTextNode(part.text));
-    return node;
-  }
+  const link = ideLink(ide, {
+    openTopic: value => open(value),
+    describe: target => 'Read ' + (topicById(target.topic)?.title ?? target.topic),
+  });
   function renderIndex() {
     const matches = searchTopics(search.value);
     count.textContent = search.value.trim() ? matches.length + ' matching topics' : TOPICS.length + ' topics';
@@ -56,23 +42,20 @@ export function documentationWindow(ide) {
     const contents = element('nav', 'documentation-contents'); contents.ariaLabel = 'On this page';
     for (const section of sections.filter(block => block.type === 'heading')) contents.append(link(section.text, 'doc:' + topic.id + '#' + section.id));
     article.append(contents);
-    for (const block of sections) {
-      if (block.type === 'heading') {
-        const heading = element('h3', '', block.text); heading.id = 'manual-' + topic.id + '-' + block.id; article.append(heading);
-      } else if (block.type === 'paragraph') article.append(prose(element('p'), block.text));
-      else if (block.type === 'list') {
-        const list = element(block.ordered ? 'ol' : 'ul');
-        for (const item of block.items) list.append(prose(element('li'), item));
-        article.append(list);
-      } else {
-        const pre = element('pre'); pre.append(element('code', '', block.text)); article.append(pre);
-        if (block.language === 'listener') {
-          const commands = element('div', 'documentation-examples');
-          for (const line of block.text.split('\n').filter(line => line.trim())) commands.append(button('Insert: ' + line, 'Insert listener command: ' + line, () => ide.services.insertListener(line, true)));
-          article.append(commands);
+    renderMarkdown(article, topic.body, {
+      parsed: sections,
+      link,
+      heading: 'h3',
+      headingId: block => 'manual-' + topic.id + '-' + block.id,
+      onCode: (block, container) => {
+        if (block.language !== 'listener') return;
+        const commands = element('div', 'documentation-examples');
+        for (const line of block.text.split('\n').filter(line => line.trim())) {
+          commands.append(button('Insert: ' + line, 'Insert listener command: ' + line, () => ide.services.insertListener(line, true)));
         }
-      }
-    }
+        container.append(commands);
+      },
+    });
     renderIndex();
     // Scroll only the reader, never the desktop or the neighboring editor.
     const restore = () => {

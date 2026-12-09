@@ -96,7 +96,7 @@ export function filesWindow(ide) {
       const row = element('div', 'trash-row'); row.append(element('span', '', item.path), button('Restore', `Restore ${item.path}`, () => ide.perform(() => { ide.fs.restore(item.id); ide.message(`Restored ${item.path}`); }))); return row;
     }));
     if (!trashList.children.length) trashList.append(element('p', 'empty-state', 'Trash is empty.'));
-  }); render();
+  }, { root }); render();
   const operation = (control, name) => () => { if (control.disabled) throw new Error(`${name} does not apply to ${selected}.`); control.click(); };
   return { id: 'files', title: 'FILES', element: root, onFocus: () => (tree.querySelector('[aria-selected=true]') ?? tree.querySelector('button'))?.focus(), createFile, createDirectory,
     rename: operation(rename, 'Rename'), copy: operation(copy, 'Copy'), trash: operation(remove, 'Trash'), versions: operation(versions, 'Versions'),

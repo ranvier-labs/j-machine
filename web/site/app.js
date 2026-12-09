@@ -1,4 +1,4 @@
-import { VirtualFilesystem, FILESYSTEM_KEY, basename } from './core/filesystem.js';
+import { VirtualFilesystem, FILESYSTEM_KEY, basename, clearArtifactStore } from './core/filesystem.js';
 import { IDE, LISTENER_HELP } from './core/ide.js';
 import { DEFAULT_BUILD } from './core/build.js';
 import { WindowManager } from './shell/window-manager.js';
@@ -50,8 +50,11 @@ async function initialize() {
   let storage;
   try { storage = window.localStorage; } catch { /* Explicitly report a volatile session below. */ }
   const fs = new VirtualFilesystem(storage);
+  await fs.hydrateArtifacts();
   const sources = await Promise.all(examples.examples.filter(e => /^[\w.-]+\.c$/.test(e.file)).map(async example => {
-    const response = await fetch(`./examples/${example.file}`); if (!response.ok) throw new Error(`Could not load ${example.file}: HTTP ${response.status}`);
+    if (typeof example.source === 'string') return example;
+    const response = await fetch(versioned(`./examples/${example.file}`));
+    if (!response.ok) throw new Error(`Could not load ${example.file}: HTTP ${response.status}`);
     return { ...example, source: await response.text() };
   }));
   if (!fs.data.seeded) {
@@ -175,7 +178,7 @@ async function initialize() {
   register('network-breakpoint','Add network breakpoint',()=>{manager.open('packets');windows.find(w=>w.id==='packets').element.querySelector('[aria-label="Network breakpoint type"]').focus();});
   register('trace-save','Save network trace',()=>ide.services.saveTrace());
   register('trace-open','Open network trace',()=>ide.services.openTrace());
-  register('trace-live','Return to live trace',()=>{ide.archiveTrace=null;if(ide.debug)ide.debug.network.cursor=null;ide.emit('network');});
+  register('trace-live','Return to live trace',()=>ide.returnToLiveTrace());
   register('trace-previous','Inspect previous trace event',()=>{ide.services.openWindow('history');windows.find(w=>w.id==='history').previous();},['Alt+ArrowLeft'],'history');
   register('trace-next','Inspect next trace event',()=>{ide.services.openWindow('history');windows.find(w=>w.id==='history').next();},['Alt+ArrowRight'],'history');
   register('display-save','Save graphical output as PNG',()=>windows.find(w=>w.id==='display').exportImage());
@@ -260,5 +263,13 @@ initialize().catch(error => {
   const boot = el('boot-message') ?? document.createElement('div'); boot.id = 'boot-message'; boot.className = 'boot-message'; boot.textContent = `Unable to start: ${error.message}`;
   const exportSaved = document.createElement('button'); exportSaved.textContent = 'Export stored filesystem';
   exportSaved.onclick = () => { try { download('j-machine-filesystem.json', localStorage.getItem(FILESYSTEM_KEY) ?? localStorage.getItem('jmc.filesystem.v1') ?? '{}', 'application/json'); } catch { status.textContent = 'Browser storage cannot be accessed.'; } };
-  boot.append(exportSaved); el('desktop').replaceChildren(boot);
+  const resetWorkspace = document.createElement('button'); resetWorkspace.textContent = 'Reset workspace';
+  resetWorkspace.onclick = async () => {
+    try {
+      for (const key of [FILESYSTEM_KEY, 'jmc.filesystem.v1', 'jmc.tiles.v2', 'jmc.tiles.v1']) localStorage.removeItem(key);
+      await clearArtifactStore();
+      location.reload();
+    } catch { status.textContent = 'Browser storage cannot be cleared.'; }
+  };
+  boot.append(exportSaved, resetWorkspace); el('desktop').replaceChildren(boot);
 });

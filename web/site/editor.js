@@ -21,25 +21,54 @@ const toPosition = position => ({ line: position.lineNumber - 1, character: posi
 const location = item => ({ uri: monaco.Uri.parse(item.uri), range: toRange(item.range) });
 
 class LanguageClient {
-  constructor(onDiagnostics, onFailure) {
+  constructor(onDiagnostics, onFailure, onRespawn = () => {}) {
+    this.onDiagnostics = onDiagnostics;
+    this.onFailure = onFailure;
+    this.onRespawn = onRespawn;
+    this.pending = new Map();
+    this.nextId = 1;
+    this.restarts = [];
+    this.error = null;
+    this.spawn();
+  }
+  spawn() {
     this.worker = new Worker(new URL(`./language.worker.js?v=${BUILD_ID}`, window.location.href), { type: 'module' });
-    this.pending = new Map(); this.nextId = 1;
     this.worker.onmessage = ({ data }) => {
-      if (data.method === 'textDocument/publishDiagnostics') { onDiagnostics(data.params); return; }
-      if (data.method === 'window/showMessage') { onFailure(data.params.message); return; }
+      if (data.method === 'textDocument/publishDiagnostics') { this.onDiagnostics(data.params); return; }
+      if (data.method === 'window/showMessage') { this.onFailure(data.params.message); return; }
       const waiter = this.pending.get(data.id);
       if (!waiter) return;
       this.pending.delete(data.id); clearTimeout(waiter.timer);
       if (data.error) waiter.reject(new Error(data.error.message)); else waiter.resolve(data.result);
     };
-    this.worker.onerror = event => {
-      this.error = new Error(event.message || 'Language worker failed.');
-      for (const waiter of this.pending.values()) { clearTimeout(waiter.timer); waiter.reject(this.error); }
+    const handleCrash = reason => {
+      const err = new Error(reason || 'Language worker failed.');
+      for (const waiter of this.pending.values()) { clearTimeout(waiter.timer); waiter.reject(err); }
       this.pending.clear();
-      onFailure(this.error.message);
+      try { this.worker.terminate(); } catch {}
+      const now = Date.now();
+      this.restarts = this.restarts.filter(t => now - t < 15000);
+      if (this.restarts.length >= 5) {
+        this.error = err;
+        this.onFailure(`${err.message} (restart limit reached)`);
+        return;
+      }
+      this.restarts.push(now);
+      this.onFailure(`${err.message} Restarting language worker…`);
+      this.error = null;
+      this.spawn();
+      Promise.resolve(this.onRespawn()).catch(respawnError => {
+        this.error = respawnError;
+        this.onFailure(String(respawnError?.message ?? respawnError));
+      });
     };
+    this.worker.onerror = event => handleCrash(event.message || 'Language worker failed.');
+    this.worker.onmessageerror = () => handleCrash('Language worker message deserialization failed.');
   }
-  notify(method, params) { this.worker.postMessage({ jsonrpc: '2.0', method, params }); }
+  notify(method, params) {
+    if (this.error) return;
+    this.worker.postMessage({ jsonrpc: '2.0', method, params });
+  }
   request(method, params = {}) {
     if (this.error) return Promise.reject(this.error);
     const id = this.nextId++;
@@ -63,7 +92,7 @@ export class WorkbenchEditor {
         ...toRange(d.range), message: d.message, severity: monaco.MarkerSeverity.Error, source: d.source,
       })));
       onDiagnostics(diagnostics, entry.path);
-    }, onFailure);
+    }, onFailure, () => this.reinitializeWorker());
     monaco.languages.register({ id: 'mdc', extensions: ['.c'], aliases: ['Message-Driven C', 'mdc'] });
     monaco.languages.setLanguageConfiguration('mdc', {
       comments: { lineComment: '//', blockComment: ['/*', '*/'] },
@@ -136,10 +165,23 @@ export class WorkbenchEditor {
   }
 
   async initialize(options) {
+    this.initOptions = { ...options };
     await this.client.request('initialize', { processId: null, rootUri: null, capabilities: {
       general: { positionEncodings: ['utf-16'] }, textDocument: { publishDiagnostics: { versionSupport: true } },
-    }, initializationOptions: options });
+    }, initializationOptions: this.initOptions });
     this.client.notify('initialized', {});
+  }
+  async reinitializeWorker() {
+    if (!this.initOptions) return;
+    await this.initialize(this.initOptions);
+    if (this.lastConfig) this.client.notify('workspace/didChangeConfiguration', { settings: { jmc: this.lastConfig } });
+    for (const entry of this.models.values()) {
+      if (entry.model.getLanguageId() === 'mdc') {
+        this.client.notify('textDocument/didOpen', {
+          textDocument: { ...this.document(true, entry.model), languageId: 'mdc', text: entry.model.getValue() },
+        });
+      }
+    }
   }
   document(version = false, model = this.model) { return { uri: model.uri.toString(), ...(version ? { version: model.getVersionId() } : {}) }; }
   get value() { return this.model?.getValue() ?? ''; }
@@ -152,9 +194,21 @@ export class WorkbenchEditor {
       const model = monaco.editor.createModel(text, language, monaco.Uri.file(file));
       entry = { path: file, model }; this.models.set(file, entry);
       if (language === 'mdc') this.client.notify('textDocument/didOpen', { textDocument: { ...this.document(true, model), languageId: 'mdc', text } });
-      entry.listener = model.onDidChangeContent(() => {
+      entry.listener = model.onDidChangeContent(event => {
         if (this.replacing) return;
-        if (language === 'mdc') this.client.notify('textDocument/didChange', { textDocument: this.document(true, model), contentChanges: [{ text: model.getValue() }] });
+        if (language === 'mdc') {
+          const contentChanges = event?.changes?.length
+            ? event.changes.map(change => ({
+                range: {
+                  start: { line: change.range.startLineNumber - 1, character: change.range.startColumn - 1 },
+                  end: { line: change.range.endLineNumber - 1, character: change.range.endColumn - 1 },
+                },
+                rangeLength: change.rangeLength,
+                text: change.text,
+              }))
+            : [{ text: model.getValue() }];
+          this.client.notify('textDocument/didChange', { textDocument: this.document(true, model), contentChanges });
+        }
         if (model === this.model) this.executionDecorations.clear();
         this.onChange(file, model.getValue());
       });
@@ -181,7 +235,7 @@ export class WorkbenchEditor {
   getVersion(file = this.activePath) { return this.models.get(file)?.model.getVersionId(); }
   focus() { this.editor.focus(); }
   layout() { this.editor.layout(); }
-  configure(options) { this.client.notify('workspace/didChangeConfiguration', { settings: { jmc: options } }); }
+  configure(options) { this.lastConfig = { ...options }; this.client.notify('workspace/didChangeConfiguration', { settings: { jmc: options } }); }
   compile() { return this.client.request('jmc/compile', { textDocument: this.document(), version: this.model.getVersionId() }); }
   compileSource(source, nodes, mesh) { return this.client.request('jmc/compileSource', { source, nodes, mesh }); }
   compilerIdentity() { return this.client.request('jmc/compilerIdentity'); }

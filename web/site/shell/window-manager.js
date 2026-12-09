@@ -1,4 +1,5 @@
 import { TileLayout, leaves, restoreLayout, tilePositions } from './layout.js';
+import { flushObservers } from '../windows/common.js';
 import './window-manager.css';
 
 // A window contributes only an element and lifecycle hooks. This module knows
@@ -36,7 +37,7 @@ export class WindowManager {
     this.onChange(this.layout);
   }
   setLayout(tree) { this.layout = new TileLayout(restoreLayout(tree, [...this.registry.keys()])); this.render(); }
-  open(id, options) { if (!this.registry.has(id)) throw new Error(`Unknown window: ${id}`); this.layout.open(id, options); this.render(); this.focus(id); }
+  open(id, options) { if (!this.registry.has(id)) throw new Error(`Unknown window: ${id}`); this.layout.open(id, options); this.render(); flushObservers(this.registry.get(id).element); this.focus(id); }
   close(id) { this.layout.close(id); this.registry.get(id)?.onHide?.(); this.render(); this.focus(this.layout.focused); }
   move(id, target, edge) { this.layout.move(id, target, edge); this.render(); this.focus(id); }
   zoom(id) { this.layout.zoom(id); this.render(); this.focus(this.layout.focused); }
@@ -47,6 +48,7 @@ export class WindowManager {
     this.layout.focused = id;
     for (const [key, frame] of this.frames) frame.classList.toggle('focused', key === id);
     this.save();
+    flushObservers(this.registry.get(id)?.element);
     if (keyboard) {
       const last = this.lastFocus.get(id);
       if (last?.isConnected && !last.disabled && !last.closest('[hidden]')) last.focus();
@@ -136,8 +138,14 @@ export class WindowManager {
     else if (this.layout.tree) this.element.append(build(this.layout.tree));
     else { const empty = document.createElement('p'); empty.className = 'desktop-empty'; empty.textContent = 'No windows. Use Windows or M-x to open a tool.'; this.element.append(empty); }
     for (const [id, frame] of this.frames) frame.classList.toggle('focused', id === this.layout.focused);
+    for (const id of shown) flushObservers(this.registry.get(id)?.element);
     this.save(); if (active?.isConnected && !active.closest('[hidden]')) active.focus({ preventScroll: true });
     requestAnimationFrame(() => this.resized());
   }
-  resized() { for (const id of this.layout.zoomed ? [this.layout.zoomed] : leaves(this.layout.tree)) this.registry.get(id)?.onResize?.(); }
+  resized() {
+    for (const id of this.layout.zoomed ? [this.layout.zoomed] : leaves(this.layout.tree)) {
+      const win = this.registry.get(id);
+      if (win) { flushObservers(win.element); win.onResize?.(); }
+    }
+  }
 }

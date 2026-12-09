@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import createSimulatorModule from "../dist/simulator.js";
-import { CompilerWasm, SimulatorWasm, describeWord } from "../dist/runtime.js";
+import createSimulatorModule from "../dist/simulator_2.js";
+import { CompilerWasm, SimulatorWasm, describeWord } from "../site/runtime.js";
 
 const here = new URL(".", import.meta.url);
 const dist = new URL("../dist/", here);
@@ -12,7 +12,7 @@ const compiler = await CompilerWasm.fromBytes(
 );
 
 const simulator = await SimulatorWasm.create(createSimulatorModule, {
-  wasmBinary: await readFile(new URL("simulator.wasm", dist)),
+  wasmBinary: await readFile(new URL("simulator_2.wasm", dist)),
   locateFile: (path) => fileURLToPath(new URL(path, dist)),
 });
 

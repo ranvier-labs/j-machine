@@ -46,7 +46,7 @@ export function machineWindow(ide) {
     result.classList.toggle('complete', complete);
     reason.textContent = debug.running ? 'Executing · F5 pauses' : ide.machineReason() || debug.stopReason.message;
     draw();
-  }); render();
+  }, { root }); render();
   canvas.onclick = event => {
     if (!ide.debug || ide.debug.running) return;
     const rect = canvas.getBoundingClientRect(), x = event.clientX - rect.left, y = event.clientY - rect.top;
@@ -78,6 +78,6 @@ export function traceWindow(ide) {
     ctx.fillStyle = '#93938c'; ctx.font = '9px Menlo, monospace'; ctx.fillText(start.toString(), plotX, height - 1);
     ctx.textAlign = 'right'; ctx.fillText(`${end} CYCLES`, width, height - 1); ctx.textAlign = 'left';
   };
-  const render = observe(ide, ['machine'], () => { meta.textContent = `RETIRED INSTRUCTIONS / ${ide.history.length} SAMPLES`; draw(); }); render();
+  const render = observe(ide, ['machine'], () => { meta.textContent = `RETIRED INSTRUCTIONS / ${ide.history.length} SAMPLES`; draw(); }, { root }); render();
   return { id: 'trace', title: 'EXECUTION TRACE', element: root, onResize: draw };
 }

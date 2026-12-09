@@ -4,7 +4,7 @@ export const TOPICS = [
 The workbench combines a tiled desktop, a persistent filesystem, a compiler, and a cycle-accurate RTL simulator. Documentation is another window: follow links with the mouse or Tab and Enter, and return with Back.
 
 ## Start here
-- [Tutorial](command:tutorial): a guided tour in thirteen steps, from running the first program through Life and a heat equation on sixteen nodes to the 512-node mesh.
+- [Tutorial](command:tutorial): a guided tour in seventeen steps across five parts — from your first program through remote calls, futures, hardware suspension, bulk arrays, Life, and heat flow to the 512-node mesh.
 - [Quick start](doc:quick-start): build an image and run it.
 - [Project builds](doc:build): graphs, targets, incremental builds, and loading.
 - [Example programs](doc:examples): remote calls, routing, and graphical output.

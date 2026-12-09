@@ -1,12 +1,34 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 package(default_visibility = ["//visibility:public"])
+
+EXAMPLE_SOURCES = [
+    "//compiler:examples/factorial.c",
+    "//compiler:examples/remote_call.c",
+    "//compiler:examples/futures.c",
+    "//compiler:examples/suspension.c",
+    "//compiler:examples/remote_bulk.c",
+    "//compiler:examples/thread_local.c",
+    "//compiler:examples/historical_hop.c",
+    "//compiler:examples/historical_dirichlet.c",
+    "//compiler:examples/aggregates.c",
+    "//compiler:examples/switch.c",
+    "//compiler:examples/mesh512.c",
+    "//compiler:examples/distributed_mandelbrot.c",
+    "//compiler:examples/rule110.c",
+    "//compiler:examples/message_hotspot.c",
+    "//compiler:examples/mesh_rainbow.c",
+    "//compiler:examples/life16.c",
+    "//compiler:examples/heat16.c",
+]
 
 sh_binary(
     name = "build",
     srcs = ["build.sh"],
     data = glob([
         "compiler/**",
+        "scripts/**",
         "simulator/**",
         "site/**",
         "tests/**",
@@ -17,30 +39,41 @@ sh_binary(
         "render_examples.mjs",
         "package.json",
         "package-lock.json",
-        "//compiler:examples/factorial.c",
-        "//compiler:examples/remote_call.c",
-        "//compiler:examples/futures.c",
-        "//compiler:examples/suspension.c",
-        "//compiler:examples/remote_bulk.c",
-        "//compiler:examples/thread_local.c",
-        "//compiler:examples/historical_hop.c",
-        "//compiler:examples/historical_dirichlet.c",
-        "//compiler:examples/aggregates.c",
-        "//compiler:examples/switch.c",
-        "//compiler:examples/mesh512.c",
-        "//compiler:examples/distributed_mandelbrot.c",
-        "//compiler:examples/rule110.c",
-        "//compiler:examples/message_hotspot.c",
-        "//compiler:examples/mesh_rainbow.c",
-        "//compiler:examples/life16.c",
-        "//compiler:examples/heat16.c",
-    ],
+        "//rtl:j_machine_rtl",
+        "//sim:j_machine_sparse_rtl",
+        "//sim:j_machine_sparse512_rtl",
+        "//compiler:compiler_package",
+    ] + EXAMPLE_SOURCES,
 )
 
 sh_binary(
     name = "test",
     srcs = ["test.sh"],
-    data = glob(["tests/**", "site/**", "lsp/**"]),
+    data = glob([
+        "scripts/**",
+        "tests/**",
+        "site/**",
+        "lsp/**",
+    ]) + ["package.json"],
+)
+
+sh_test(
+    name = "unit_tests",
+    size = "small",
+    srcs = ["scripts/run_unit_tests.sh"],
+    data = glob([
+        "scripts/**",
+        "site/**",
+        "lsp/**",
+        "tests/*.test.mjs",
+    ]) + [
+        "package.json",
+    ] + EXAMPLE_SOURCES,
+    env_inherit = [
+        "HOME",
+        "NODE",
+        "PATH",
+    ],
 )
 
 sh_binary(

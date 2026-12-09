@@ -1,5 +1,10 @@
+import { parseImageRecords, parseImage } from "./core/image-format.js";
+
+export { parseImage, parseImageRecords };
+
 const SNAPSHOT_MAGIC = 0x4a4d5331;
 const SNAPSHOT_HEADER_WORDS = 4;
+const SNAPSHOT_NODE_WORDS = 32;
 
 function u64(low, high) {
   return (BigInt(high >>> 0) << 32n) | BigInt(low >>> 0);
@@ -123,8 +128,15 @@ export class CompilerWasm {
     const output = new TextDecoder().decode(
       new Uint8Array(this.memory.buffer, outputPtr, outputLength),
     );
+    this.releaseOutput();
     if (status !== 0) throw Object.assign(new Error(output || "compiler failed"), { name: 'JmcCompileError' });
     return output;
+  }
+
+  releaseOutput() {
+    if (typeof this.exports.jmc_release_output === "function") {
+      this.exports.jmc_release_output();
+    }
   }
 
   // Copies the UTF-8 "XxYxZ" topology into the compiler's fixed mesh buffer
@@ -147,37 +159,29 @@ export class CompilerWasm {
   }
 }
 
-function parseImageRecords(imageText, physicalNodes) {
-  const words = [];
-  for (const [index, original] of imageText.split(/\r?\n/).entries()) {
-    const line = original.split("#", 1)[0].trim();
-    if (!line) continue;
-    const fields = line.split(/\s+/);
-    if (fields.length !== 3) {
-      throw new Error(`image line ${index + 1}: expected NODE ADDRESS WORD`);
-    }
-    const [nodeText, addressText, valueText] = fields;
-    const address = Number.parseInt(addressText, 16);
-    const value = BigInt(`0x${valueText}`);
-    const node = nodeText === "*" ? null : Number.parseInt(nodeText, 10);
-    if (!Number.isInteger(address) || address < 0 || address > 0xfffff) {
-      throw new Error(`image line ${index + 1}: address out of range`);
-    }
-    if (value < 0n || value > 0xfffffffffn) {
-      throw new Error(`image line ${index + 1}: word out of range`);
-    }
-    if (node !== null && (!Number.isInteger(node) || node < 0 || node >= physicalNodes)) {
-      throw new Error(`image line ${index + 1}: node out of range`);
-    }
-    words.push({ node, address, value });
-  }
-  return words;
-}
-
-export function parseImage(imageText, physicalNodes = 2) {
-  return parseImageRecords(imageText, physicalNodes).flatMap(word => word.node === null
-    ? Array.from({ length: physicalNodes }, (_, node) => ({ ...word, node }))
-    : [word]);
+// Reuses a single CompilerWasm instance across calls, discarding and recreating
+// it only when a WebAssembly trap or non-diagnostic runtime error occurs.
+export function createReusableCompiler(createInstance) {
+  let instance = null;
+  return {
+    async compile(source, nodes = 2, mesh = "") {
+      if (!instance) instance = await createInstance();
+      try {
+        return await instance.compile(source, nodes, mesh);
+      } catch (error) {
+        if (error?.name !== "JmcCompileError") instance = null;
+        throw error;
+      } finally {
+        try { instance?.releaseOutput?.(); } catch { instance = null; }
+      }
+    },
+    reset() {
+      instance = null;
+    },
+    get active() {
+      return instance;
+    },
+  };
 }
 
 // Downloads a simulator binary while reporting received bytes, so the desktop
@@ -291,11 +295,20 @@ export class SimulatorWasm {
     // Validate the complete image before reset. Keep broadcast records compact
     // instead of allocating a JavaScript object for every replicated word.
     const words = parseImageRecords(imageText, this.nodes);
+    const hasCommonWrite = typeof this.module._sim_write_common_word === "function";
     this.module._sim_reset();
     let count = 0;
     for (const word of words) {
       const low = Number(word.value & 0xffffffffn) >>> 0;
       const high = Number((word.value >> 32n) & 0xfn) >>> 0;
+      if (word.node === null && hasCommonWrite) {
+        const status = this.module._sim_write_common_word(word.address, low, high);
+        if (status !== 0) {
+          throw new Error(`simulator rejected broadcast address ${word.address.toString(16)}`);
+        }
+        count += this.nodes;
+        continue;
+      }
       const first = word.node ?? 0, end = word.node === null ? this.nodes : word.node + 1;
       for (let node = first; node < end; node++) {
         const status = this.module._sim_write_word(node, word.address, low, high);
@@ -315,13 +328,59 @@ export class SimulatorWasm {
   }
 
   configureNetworkBreaks(breakpoints) {
-    if(!this.module._sim_trace_break_mask)return false;
-    const masks={inject:1,deliver:2,link:4,handler:8,stall:16};
-    this.module._sim_trace_break_mask([...breakpoints].filter(b=>b.enabled).reduce((mask,b)=>mask|(masks[b.type]??0),0));return true;
+    if (typeof this.module._sim_trace_break_mask !== "function") return false;
+    const masks = { inject: 1, deliver: 2, link: 4, handler: 8, stall: 16 };
+    this.module._sim_trace_break_mask([...breakpoints].filter(b => b.enabled).reduce((mask, b) => mask | (masks[b.type] ?? 0), 0));
+    return true;
   }
+
+  configureDebugStops({ breakpoints = [], watchpoints = [], breakOnFault = false } = {}) {
+    const m = this.module;
+    if (typeof m._sim_set_breakpoints !== "function"
+      || typeof m._sim_set_watchpoints !== "function"
+      || typeof m._sim_set_break_on_fault !== "function"
+      || typeof m._sim_scratch_ptr !== "function"
+      || typeof m._sim_scratch_bytes !== "function") {
+      return false;
+    }
+    const scratchPtr = m._sim_scratch_ptr() >>> 0;
+    const scratchBytes = m._sim_scratch_bytes() >>> 0;
+    const maxBp = Math.floor(scratchBytes / 12);
+    const maxWp = Math.floor(scratchBytes / 16);
+    if (breakpoints.length > maxBp || watchpoints.length > maxWp) return false;
+    if (breakpoints.length > 0) {
+      const base = scratchPtr >>> 2;
+      for (let i = 0; i < breakpoints.length; i++) {
+        const bp = breakpoints[i];
+        m.HEAPU32[base + i * 3] = bp.node == null ? 0xffffffff : (bp.node >>> 0);
+        m.HEAPU32[base + i * 3 + 1] = bp.address >>> 0;
+        m.HEAPU32[base + i * 3 + 2] = (bp.phase ?? 0) >>> 0;
+      }
+      m._sim_set_breakpoints(scratchPtr, breakpoints.length);
+    } else {
+      m._sim_set_breakpoints(0, 0);
+    }
+    if (watchpoints.length > 0) {
+      const base = scratchPtr >>> 2;
+      for (let i = 0; i < watchpoints.length; i++) {
+        const wp = watchpoints[i];
+        m.HEAPU32[base + i * 4] = wp.node >>> 0;
+        m.HEAPU32[base + i * 4 + 1] = wp.address >>> 0;
+        m.HEAPU32[base + i * 4 + 2] = Number(wp.value & 0xffffffffn) >>> 0;
+        m.HEAPU32[base + i * 4 + 3] = Number((wp.value >> 32n) & 0xfn) >>> 0;
+      }
+      m._sim_set_watchpoints(scratchPtr, watchpoints.length);
+    } else {
+      m._sim_set_watchpoints(0, 0);
+    }
+    m._sim_set_break_on_fault(breakOnFault ? 1 : 0);
+    return true;
+  }
+
   runBatch(cycles = 64) {
-    if (!this.module._sim_run) return this.step(1);
-    this.module._sim_run(cycles); return this.snapshot();
+    if (typeof this.module._sim_run !== "function") return this.step(1);
+    this.module._sim_run(cycles);
+    return this.snapshot();
   }
 
   traceEnabled(enabled) { this.module._sim_trace_enable?.(Number(enabled)); }
@@ -344,14 +403,13 @@ export class SimulatorWasm {
     const ptr = this.module._sim_snapshot_ptr() >>> 2;
     const length = this.module._sim_snapshot_words() >>> 0;
     const words = this.module.HEAPU32.subarray(ptr, ptr + length);
-    const nodeWords = words[1] === 2 ? 32 : 16;
-    const expected = SNAPSHOT_HEADER_WORDS + this.nodes * nodeWords;
-    if (words[0] !== SNAPSHOT_MAGIC || ![1, 2].includes(words[1]) || length < expected) {
+    const expected = SNAPSHOT_HEADER_WORDS + this.nodes * SNAPSHOT_NODE_WORDS;
+    if (words[0] !== SNAPSHOT_MAGIC || words[1] !== 2 || length < expected) {
       throw new Error("invalid simulator snapshot ABI");
     }
     const nodes = [];
     for (let node = 0; node < this.nodes; node += 1) {
-      const offset = SNAPSHOT_HEADER_WORDS + node * nodeWords;
+      const offset = SNAPSHOT_HEADER_WORDS + node * SNAPSHOT_NODE_WORDS;
       nodes.push({
         index: node,
         number: words[offset],
@@ -361,9 +419,9 @@ export class SimulatorWasm {
         ip: u64(words[offset + 5], words[offset + 6]),
         r0: u64(words[offset + 7], words[offset + 8]),
         background: Boolean(words[offset + 9] & 1),
-        atFetch: words[1] === 2 ? Boolean(words[offset + 9] & 2) : undefined,
-        registers: words[1] === 2 ? Array.from({ length: 8 }, (_, reg) =>
-          u64(words[offset + 16 + reg * 2], words[offset + 17 + reg * 2])) : null,
+        atFetch: Boolean(words[offset + 9] & 2),
+        registers: Array.from({ length: 8 }, (_, reg) =>
+          u64(words[offset + 16 + reg * 2], words[offset + 17 + reg * 2])),
         priority: words[offset + 10],
         interruptMask: Boolean(words[offset + 11]),
         faultMode: Boolean(words[offset + 12]),
@@ -378,6 +436,40 @@ export class SimulatorWasm {
   peek(node, address) {
     const ptr = this.module._sim_peek(node >>> 0, address >>> 0) >>> 2;
     return u64(this.module.HEAPU32[ptr], this.module.HEAPU32[ptr + 1]);
+  }
+
+  peekRange(node, base, count) {
+    const n = count >>> 0;
+    const low = new Uint32Array(n);
+    const high = new Uint32Array(n);
+    const m = this.module;
+    if (n === 0) return { low, high };
+    if (typeof m._sim_peek_range === "function"
+      && typeof m._sim_scratch_ptr === "function"
+      && typeof m._sim_scratch_bytes === "function") {
+      const scratchPtr = m._sim_scratch_ptr() >>> 0;
+      const scratchBytes = m._sim_scratch_bytes() >>> 0;
+      const chunkMax = Math.floor(scratchBytes / 8);
+      if (chunkMax > 0) {
+        const lowPtr = scratchPtr;
+        const highPtr = scratchPtr + chunkMax * 4;
+        for (let offset = 0; offset < n; offset += chunkMax) {
+          const chunk = Math.min(chunkMax, n - offset);
+          m._sim_peek_range(node >>> 0, (base + offset) >>> 0, chunk, lowPtr, highPtr);
+          const lowWord = lowPtr >>> 2;
+          const highWord = highPtr >>> 2;
+          low.set(m.HEAPU32.subarray(lowWord, lowWord + chunk), offset);
+          high.set(m.HEAPU32.subarray(highWord, highWord + chunk), offset);
+        }
+        return { low, high };
+      }
+    }
+    for (let i = 0; i < n; i++) {
+      const word = this.peek(node, base + i);
+      low[i] = Number(word & 0xffffffffn) >>> 0;
+      high[i] = Number((word >> 32n) & 0xfn) >>> 0;
+    }
+    return { low, high };
   }
 
   destroy() {

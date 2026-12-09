@@ -31,7 +31,7 @@ The workbench combines a tiled desktop, a persistent filesystem, a compiler, and
 <a id="welcome-start-here"></a>
 
 ### Start here
-- Tutorial (IDE action `tutorial`): a guided tour in thirteen steps, from running the first program through Life and a heat equation on sixteen nodes to the 512-node mesh.
+- Tutorial (IDE action `tutorial`): a guided tour in seventeen steps across five parts — from your first program through remote calls, futures, hardware suspension, bulk arrays, Life, and heat flow to the 512-node mesh.
 - [Quick start](#quick-start): build an image and run it.
 - [Project builds](#build): graphs, targets, incremental builds, and loading.
 - [Example programs](#examples): remote calls, routing, and graphical output.

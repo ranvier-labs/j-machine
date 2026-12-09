@@ -1,32 +1,16 @@
 import { SimulatorWasm } from '../runtime.js';
 import { DebuggerController, debugImage } from '../debugger.js';
 import { normalizePath, basename, dirname } from './filesystem.js';
-import { parseCommand } from './commands.js';
+import { findImageAddressLine } from './image-format.js';
 import { NetworkTrace } from '../network/trace.js';
-import { breakpointSpec } from '../network/commands.js';
 import { BuildSystem } from './build.js';
 import { commandState } from './command-state.js';
 import { presentText, textOf, presentationValue, quoteArgument } from './presentations.js';
+import { LISTENER_HELP, runListenerCommand } from './listener-commands.js';
+
+export { LISTENER_HELP };
 
 const inside = (path, parent) => path === parent || path?.startsWith(`${parent}/`);
-export const LISTENER_HELP = `FILES    ls [path] · cd path · pwd · edit path · new path · mkdir path
-         save · cp from to · mv from to · trash path · restore [id] · cat path
-MACHINE  compile [path] · run · continue · pause · restart
-         step [source|instruction|cycle] · reset · nodes 2|4|16|512 · inspect node
-NETWORK  packets [filter] · packet id · break-network inject|deliver|link|handler|stall
-         Conditions: node=0 src=0 dst=1 port=2 priority=0 handler=0x1000 cycles=20
-         delete-network-breakpoint id · trace-cycle n · trace-live
-         save-trace [path] · open-trace path
-KEYBOARD commands · command id · keymap-reload · M-x searches all actions
-DESKTOP  window files|editor|machine|geometry|debugger|listener|packets|waiting|history|display|build|tutorial
-         tile development|editing|debugging|building|network|graphics|documentation
-MANUAL   help [topic] · doc [topic or search words] · tutorial · window documentation · clear
-BUILD    use-build path · build [target] · load output.image
-
-Pathnames are relative to the listener's current directory. Quote spaces.
-Files and drafts live in this browser. Use Export for a separate copy.
-Compile builds and loads the selected C buffer. Project builds produce image
-files: select a graph and target, Build, Load, then Run (F5).`;
 
 export class IDE {
   constructor(fs, variants, { baseUrl = globalThis.location?.href, createSimulator = SimulatorWasm.fromVariant } = {}) {
@@ -35,6 +19,7 @@ export class IDE {
     if (!fs.exists(this.cwd) || fs.stat(this.cwd).kind !== 'directory') this.cwd = '/home/user';
     this.pending = new Map(); this.diagnostics = new Map(); this.history = []; this.selectedNode = 0;
     this.busy = false; this.ready = false; this.stale = false; this.addressBreakpoints = [];
+    this.maxCycles = 10000000; this.breakOnFault = false;
     // Ordering of the last buffer switch and the last machine load decides what Run means.
     this.clock = 0; this.activatedAt = 0; this.installedAt = 0;
     this.status = 'Starting development environment…'; this.services = {};
@@ -42,7 +27,7 @@ export class IDE {
     this.buildTarget = fs.data.session.buildTarget ?? null;
     this.baseUrl = baseUrl; this.createSimulator = createSimulator;
     fs.onChange(event => this.fileEvent(event));
-    globalThis.addEventListener?.('beforeunload', () => { this.flush(); this.persistSession(); });
+    globalThis.addEventListener?.('beforeunload', () => { this.tryFlush(); this.tryPersistSession(); });
   }
   on(types, listener) { const entry = { types: [].concat(types), listener }; this.listeners.add(entry); return () => this.listeners.delete(entry); }
   emit(type) { for (const entry of this.listeners) if (entry.types.includes(type) || entry.types.includes('*')) entry.listener(type); }
@@ -82,18 +67,20 @@ export class IDE {
   canCompile() { return commandState(this, 'compile').enabled; }
   canRun() { return !this.machineReason() && !this.debug?.completed; }
   persistSession() { this.fs.setSession({ open: this.openPaths, active: this.activePath, cwd: this.cwd, buildFile: this.buildFile, buildTarget: this.buildTarget }); }
+  tryPersistSession() { try { this.persistSession(); } catch (error) { this.message(error.message, 'error'); } }
+  tryFlush() { try { this.flush(); } catch (error) { this.message(error.message, 'error'); } }
   async selectPresentation(value, insert = false) {
     if (value.type === 'command') { this.services.insertListener?.(value.command, true); return; }
     if (insert) { this.services.insertListener?.(quoteArgument(presentationValue(value))); return; }
     if (value.type === 'documentation') this.services.openDocumentation?.(value.topic);
-    else if (value.type === 'packet') { this.network.selectedPacket = value.packet; this.emit('network'); this.services.openWindow?.('packets'); }
+    else if (value.type === 'packet') { this.selectNetworkPacket(value.packet); this.services.openWindow?.('packets'); }
     else if (value.type === 'node') { this.selectNode(value.node); this.services.openWindow?.('debugger'); }
     else if (value.type === 'source') this.reveal(value.path, value.line, value.column);
     else if (value.type === 'target') { this.selectBuildFile(value.manifest); this.selectBuildTarget(value.target); this.services.openWindow?.('build'); }
     else if (value.type === 'path') {
       const entry = this.fs.stat(value.path);
       if (entry.kind === 'file') this.openFile(value.path);
-      else { this.cwd = value.path; this.persistSession(); this.emit('cwd'); this.services.selectDirectory?.(value.path); this.services.openWindow?.('files'); }
+      else { this.cwd = value.path; this.tryPersistSession(); this.emit('cwd'); this.services.selectDirectory?.(value.path); this.services.openWindow?.('files'); }
     }
   }
   async initialize(editor, requested) {
@@ -108,24 +95,24 @@ export class IDE {
     if (this.canCompile()) await this.compile();
   }
   openFile(value, { focus = true, adoptTarget = true } = {}) {
-    this.flush();
+    this.tryFlush();
     const path = normalizePath(value, this.cwd), entry = this.fs.stat(path);
     if (entry.kind !== 'file') throw new Error(`Not a file: ${path}`);
     if (!this.openPaths.includes(path)) this.openPaths.push(path);
     if (this.activePath !== path) this.activatedAt = ++this.clock;
     this.activePath = path;
-    this.editor.setSource(this.fs.read(path), path, { readOnly: !!entry.readOnly || !!entry.generated });
+    this.editor.setSource(this.pending.get(path)?.text ?? this.fs.read(path), path, { readOnly: !!entry.readOnly || !!entry.generated });
     if (adoptTarget && this.variants.some(v => v.nodes === entry.metadata?.nodes)) this.setNodes(entry.metadata.nodes);
-    this.persistSession(); this.refreshDecorations(); this.emit('buffers'); this.emit('state'); this.emit('cursor');
+    this.tryPersistSession(); this.refreshDecorations(); this.emit('buffers'); this.emit('state'); this.emit('cursor');
     if (focus) this.services.openWindow?.('editor');
   }
   closeFile(path) {
-    this.flush(); this.editor.close(path); this.openPaths = this.openPaths.filter(p => p !== path); this.diagnostics.delete(path);
+    this.tryFlush(); this.editor.close(path); this.openPaths = this.openPaths.filter(p => p !== path); this.diagnostics.delete(path);
     if (this.activePath === path) {
       this.activePath = null;
       if (this.openPaths.length) this.openFile(this.openPaths.at(-1), { focus: false });
     }
-    this.persistSession(); this.emit('buffers'); this.emit('diagnostics'); this.emit('state');
+    this.tryPersistSession(); this.emit('buffers'); this.emit('diagnostics'); this.emit('state');
   }
   edited(path, text) {
     if (path === this.compiledPath && this.debug?.running) this.debug.pause();
@@ -246,6 +233,7 @@ export class IDE {
     const previousSimulator = this.simulator;
     const simulator = previousSimulator?.nodes === nodes ? previousSimulator : await this.createSimulator(variant, this.baseUrl, { onProgress: event => this.loadProgress(nodes, event) });
     const debug = new DebuggerController(simulator, { yieldFrame: () => new Promise(resolve => setTimeout(resolve, 0)) });
+    debug.maxCycles = this.maxCycles;
     let count;
     this.loadProgress(nodes, { stage: 'image' });
     try { validate(); count = debug.load(image); }
@@ -354,12 +342,58 @@ export class IDE {
     this.emit('state'); this.emit('network');
   }
   async restart() { this.reset(); return this.execute(); }
+  setBreakOnFault(enabled) {
+    this.breakOnFault = !!enabled;
+    if (this.debug) this.debug.breakOnFault = this.breakOnFault;
+    this.emit('machine');
+  }
+  setMaxCycles(cycles) {
+    const n = Number(cycles);
+    if (!Number.isSafeInteger(n) || n < 1 || n > 100000000) throw new Error('Cycle budget must be between 1 and 100,000,000.');
+    this.maxCycles = n;
+    if (this.debug) this.debug.maxCycles = n;
+    this.emit('state');
+  }
+  addAddressBreakpoint(address, node = this.selectedNode) {
+    if (!this.debug) throw new Error('Load a machine first.');
+    this.addressBreakpoints.push({ address, node });
+    this.bindBreakpoints();
+    this.emit('machine');
+  }
+  removeAddressBreakpoint(bp) {
+    this.addressBreakpoints = this.addressBreakpoints.filter(item => item !== bp);
+    this.bindBreakpoints();
+    this.emit('machine');
+  }
+  addWatchpoint(node, address) {
+    if (!this.debug) throw new Error('Load a machine first.');
+    const id = this.debug.addWatchpoint(node, address);
+    this.emit('machine');
+    return id;
+  }
+  removeWatchpoint(id) {
+    if (!this.debug) return;
+    this.debug.watchpoints.delete(id);
+    this.emit('machine');
+  }
   selectNode(node) {
+    if (this.archiveTrace) {
+      if (!Number.isInteger(node) || node < 0 || node >= this.archiveTrace.nodes) throw new Error('That node is outside this trace.');
+      this.selectedNode = node; this.emit('network'); return;
+    }
     if (!this.debug || !Number.isInteger(node) || node < 0 || node >= this.simulator.nodes) throw new Error('That node is outside the loaded machine.');
     this.selectedNode = node; this.debug.selectedNode = node; this.refreshDecorations(); this.emit('machine');
   }
   reveal(path, line, column = 1) { this.openFile(path, { adoptTarget: false }); this.editor.reveal(line, column); }
   get network() { return this.archiveTrace ?? this.debug?.network; }
+  setNetworkFilter(value) { if (!this.network) return; this.network.setFilter(value); this.emit('network'); }
+  selectNetworkPacket(id) { if (!this.network) return; this.network.selectPacket(id); this.emit('network'); }
+  selectNetworkLink(link) { if (!this.network) return; this.network.selectLink(link); this.emit('network'); }
+  selectNetworkEvent(id) { if (!this.network) return; if (this.network.selectEvent(id)) this.emit('network'); }
+  setNetworkCursor(cycle) { if (!this.network) return; this.network.setCursor(cycle); this.emit('network'); }
+  returnToLiveTrace() { this.archiveTrace = null; if (this.debug) this.debug.network.setCursor(null); this.emit('network'); }
+  toggleNetworkBreakpoint(id) { if (!this.debug) return; this.debug.network.toggleBreakpoint(id); this.emit('network'); }
+  removeNetworkBreakpoint(id) { if (!this.debug) return; this.debug.network.removeBreakpoint(id); this.emit('network'); }
   addNetworkBreakpoint(spec) {
     if (!this.debug || this.archiveTrace) throw new Error('Load a live machine before adding breakpoints.');
     const id = this.debug.network.addBreakpoint(spec); this.message(`Network breakpoint ${id}: ${spec.type}`); this.emit('network'); return id;
@@ -386,63 +420,9 @@ export class IDE {
     }
     let path = this.imagePath;
     if (!path || !this.fs.exists(path) || this.fs.read(path) !== image) { path = this.uniquePath('/home/user/captured.image'); this.fs.create(path, image); }
-    const line = image.split(/\r?\n/).findIndex(row => { const fields = row.trim().split(/\s+/); return ['0','*'].includes(fields[0]) && parseInt(fields[1],16) === address; });
-    this.reveal(path,Math.max(1,line+1));
+    this.reveal(path, findImageAddressLine(image, address));
   }
   async command(text) {
-    if (!text.trim()) return;
-    this.message([`${this.cwd}> `, { type: 'command', command: text, text }], 'command');
-    await this.perform(async () => {
-      const [name, ...args] = parseCommand(text), path = value => normalizePath(value ?? '.', this.cwd);
-      const requireArgs = count => { if (args.length !== count) throw new Error(`${name} expects ${count} argument${count === 1 ? '' : 's'}. Quote pathnames containing spaces.`); };
-      this.flush(); let result;
-      switch (name.toLowerCase()) {
-        case 'command': requireArgs(1); await this.services.command(args[0]); break;
-        case 'commands': result = this.services.commandList?.().map(c => `${c.id}  ${c.label}`).join('\n'); break;
-        case 'packets': if (!this.network) throw new Error('Load a machine first.'); this.network.filter = args.join(' '); this.services.openWindow?.('packets'); this.emit('network'); break;
-        case 'packet': requireArgs(1); if (!this.network?.packets.has(Number(args[0]))) throw new Error('No such packet in this capture.'); this.network.selectedPacket = Number(args[0]); this.services.openWindow?.('packets'); this.emit('network'); break;
-        case 'break-network': if (!args.length) throw new Error('break-network inject|deliver|link|handler|stall [conditions]'); this.addNetworkBreakpoint(breakpointSpec(args[0],args.slice(1).join(' '))); break;
-        case 'delete-network-breakpoint': requireArgs(1); this.debug?.network.breakpoints.delete(Number(args[0])); this.emit('network'); break;
-        case 'trace-cycle': requireArgs(1); if (!this.network || !Number.isSafeInteger(Number(args[0])) || Number(args[0]) < 0 || Number(args[0]) > this.network.cycle) throw new Error('Cycle is outside this capture.'); this.network.cursor = Number(args[0]); this.services.openWindow?.('history'); this.emit('network'); break;
-        case 'trace-live': this.archiveTrace = null; if(this.network)this.network.cursor = null; this.emit('network'); break;
-        case 'save-trace': if(args.length){requireArgs(1);this.fs.create(path(args[0]),await this.traceText());}else await this.services.saveTrace?.(); break;
-        case 'open-trace': requireArgs(1); this.openTrace(this.fs.read(path(args[0]))); break;
-        case 'keymap-reload': this.services.reloadKeymap?.(); break;
-        case 'tutorial': await this.services.command('tutorial'); break;
-        case 'help':
-          if (args.length) this.services.openDocumentation?.(args.join(' '));
-          else result = [LISTENER_HELP, '\n\nRead: ', { type: 'documentation', topic: 'welcome', text: 'Manual' }, ' · ', { type: 'documentation', topic: 'build', text: 'Project builds' }, ' · ', { type: 'documentation', topic: 'keyboard', text: 'Keyboard' }];
-          break;
-        case 'doc': this.services.openDocumentation?.(args.join(' ') || 'welcome'); break;
-        case 'pwd': result = this.cwd; break;
-        case 'ls': result = this.fs.list(path(args[0])).flatMap(e => [`${e.kind === 'directory' ? 'DIR ' : e.draft !== undefined ? 'MOD ' : '    '} `, { type: 'path', path: e.path, text: `${e.name}${e.kind === 'directory' ? '/' : ''}` }, '\n']); if (!result.length) result = '(empty directory)'; break;
-        case 'cd': requireArgs(1); if (this.fs.stat(path(args[0])).kind !== 'directory') throw new Error('Not a directory.'); this.cwd = path(args[0]); this.persistSession(); this.emit('cwd'); break;
-        case 'open': case 'edit': requireArgs(1); this.openFile(path(args[0])); break;
-        case 'new': requireArgs(1); this.newFile(path(args[0])); break;
-        case 'mkdir': requireArgs(1); this.fs.mkdir(path(args[0])); break;
-        case 'save': requireArgs(0); this.save(); break;
-        case 'cp': case 'mv': requireArgs(2); this.fs[name.toLowerCase() === 'cp' ? 'copy' : 'move'](path(args[0]), path(args[1])); break;
-        case 'trash': requireArgs(1); this.fs.remove(path(args[0])); result = 'Moved to trash. Use restore to recover the latest entry.'; break;
-        case 'restore': { const item = args[0] ? this.fs.data.trash.find(e => e.id === args[0] || e.path === path(args[0])) : this.fs.data.trash[0]; if (!item) throw new Error('No matching trash entry.'); result = `Restored ${this.fs.restore(item.id)}`; break; }
-        case 'cat': requireArgs(1); result = this.fs.read(path(args[0])); if (result.length > 16000) result = `${result.slice(0, 16000)}\n… Open the file to read the rest.`; break;
-        case 'compile': await this.compile(args[0] ? path(args[0]) : this.activePath); break;
-        case 'use-build': requireArgs(1); this.selectBuildFile(path(args[0])); result = `Build file: ${this.buildFile}`; break;
-        case 'build': if (args.length > 1) throw new Error('build accepts one target. Use a phony target to group outputs.'); await this.build(args[0]); break;
-        case 'load': requireArgs(1); await this.loadArtifact(path(args[0])); break;
-        case 'run': await this.run(); break;
-        case 'continue': await this.execute(); break;
-        case 'pause': this.pause(); break;
-        case 'step': { const mode = args[0] ?? 'instruction'; if (!['source', 'instruction', 'cycle'].includes(mode)) throw new Error('step source | instruction | cycle'); await this.execute(mode === 'cycle' ? 'cycles' : mode); break; }
-        case 'reset': this.reset(); break;
-        case 'restart': await this.restart(); break;
-        case 'nodes': requireArgs(1); this.setNodes(Number(args[0])); break;
-        case 'inspect': requireArgs(1); this.selectNode(Number(args[0])); this.services.openWindow?.('debugger'); break;
-        case 'window': requireArgs(1); this.services.openWindow?.(args[0]); break;
-        case 'tile': requireArgs(1); this.services.layout?.(args[0]); break;
-        case 'clear': this.logs = []; this.emit('log'); break;
-        default: throw new Error(`Unknown command: ${name}. Type help for available commands.`);
-      }
-      if (result !== undefined) this.message(result);
-    });
+    return runListenerCommand(this, text);
   }
 }

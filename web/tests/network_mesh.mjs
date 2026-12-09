@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import {readFile,writeFile} from 'node:fs/promises';
+import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {CompilerWasm,SimulatorWasm} from '../site/runtime.js';
 import {DebuggerController,debugImage} from '../site/debugger.js';
 import {expectedRoute} from '../site/network/geometry.js';
@@ -32,6 +34,8 @@ try{
       for(let y=0;y<8;y++)for(let x=0;x<8;x++)assert.equal(f.words[y*8+x]&0xffffffn,BigInt(color+x*0x180000+y*0x001800));
     }
     console.log(`${name}: ${d.network.cycle} cycles, ${d.network.packets.size} packets, 21-hop route to 511, result ${result}`);
-    await writeFile(new URL(`../build/${name}.jmtrace`,import.meta.url),d.network.export({sourcePath:`/examples/${name}`,sourceText:source,image,mesh:'8x8x8',nodes:512}));
+    const outDir=process.env.JM_TRACE_DIR ?? join(tmpdir(),'jmc-network-mesh');
+    await mkdir(outDir,{recursive:true});
+    await writeFile(join(outDir,`${name}.jmtrace`),d.network.export({sourcePath:`/examples/${name}`,sourceText:source,image,mesh:'8x8x8',nodes:512}));
   }
 }finally{sim.destroy();}

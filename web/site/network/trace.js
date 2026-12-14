@@ -125,7 +125,7 @@ export class NetworkTrace {
     for (const bp of this.breakpoints.values()) {
       if (!bp.enabled || bp.lastHit === item.cycle || !this.matchesBreakpoint(bp, item, packet)) continue;
       bp.lastHit = item.cycle; this.lastStop ??= { type: 'network', id: bp.id, node: item.node, packet: item.packet, event: item.id,
-        message: `Network breakpoint ${bp.id} · ${EVENT_NAMES[item.kind]} · node ${item.node} · cycle ${item.cycle}` };
+        message: `Network breakpoint ${bp.id}: ${EVENT_NAMES[item.kind]}, node ${item.node}, cycle ${item.cycle}` };
     }
     return item;
   }
@@ -608,5 +608,5 @@ export class NetworkTrace {
   }
 }
 
-export function packetLabel(p) { return `#${p.id} · ${p.source ?? '?'} → ${p.destination ?? '?'} · P${p.priority}`; }
+export function packetLabel(p) { return `#${p.id} ${p.source ?? '?'} → ${p.destination ?? '?'} (P${p.priority})`; }
 export function linkLabel(link) { return `N${link.node} ${PORTS[link.port]}`; }

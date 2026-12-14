@@ -92,7 +92,7 @@ test('project build, load, and run through the listener, then the workflow hint 
   await boot(page);
   await expect(page.locator('.build-workflow')).toBeVisible();
   await listener(page, 'build /build/main.image');
-  await expect(page.locator('#status-text')).toHaveText(/Build complete · 1 built/);
+  await expect(page.locator('#status-text')).toHaveText(/Build complete: 1 built/);
   await listener(page, 'load /build/main.image');
   await expect(page.locator('#status-text')).toHaveText(/Loaded \/build\/main\.image/);
   await expect(page.locator('.build-workflow')).toBeHidden();
@@ -105,7 +105,7 @@ test('a multi-node program captures packets and the geometry auto view labels no
   await page.keyboard.press('F5');
   await expect(page.locator('#status-text')).toHaveText(/Main returned/);
   await listener(page, 'window packets');
-  await expect(page.locator('.network-status').first()).toHaveText(/LIVE · [1-9]\d* packets/);
+  await expect(page.locator('.network-status').first()).toHaveText(/LIVE: [1-9]\d* packets/);
   await listener(page, 'window geometry');
   const geometry = page.locator('[data-window=geometry]');
   await expect(geometry.locator('.mesh-node')).toHaveCount(2);

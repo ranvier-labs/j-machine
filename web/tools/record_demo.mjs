@@ -36,7 +36,7 @@ const press = async locator => { await mouseTo(locator); await pause(.4); try { 
 
 await page.goto(base + '/'); await page.evaluate(() => localStorage.clear()); await page.goto(base + '/');
 await status().filter({ hasText: /Loaded \/home\/user\/main\.c/ }).waitFor({ timeout: 90_000 });
-await banner('J-Machine · a 1991 message-driven multicomputer, cycle-accurate in your browser', 4);
+await banner('J-Machine — a 1991 message-driven multicomputer, cycle-accurate in your browser', 4);
 // Each step waits for its done mark up to `timeout` seconds, then lingers
 // `watch` seconds. The sixteen-node programs and the 512-node mesh run at the
 // pace of a cycle-accurate model, so they are shown while running rather than
@@ -60,7 +60,7 @@ log('last step');
 await pause(2);
 await press(doIt);
 await pause(2);
-await banner('github.com/ranvier-labs/j-machine · j-machine.pages.dev', 4);
+await banner('github.com/ranvier-labs/j-machine | j-machine.pages.dev', 4);
 await context.close(); await browser.close();
 const [webm] = (await readdir(dir)).filter(name => name.endsWith('.webm'));
 await mkdir('out', { recursive: true });

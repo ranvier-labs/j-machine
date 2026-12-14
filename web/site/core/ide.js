@@ -43,7 +43,7 @@ export class IDE {
   progress(text) { this.status = text; this.emit('state'); }
   loadProgress(nodes, event) {
     const mb = bytes => `${(bytes / 1048576).toFixed(1)} MB`;
-    if (event.stage === 'fetch') this.progress(`Fetching the ${nodes}-node simulator · ${mb(event.loaded)}${event.total ? ` / ${mb(event.total)}` : ''}`);
+    if (event.stage === 'fetch') this.progress(`Fetching the ${nodes}-node simulator (${mb(event.loaded)}${event.total ? ` / ${mb(event.total)}` : ''})`);
     else if (event.stage === 'instantiate') this.progress(`Instantiating the ${nodes}-node simulator…`);
     else if (event.stage === 'image') this.progress(`Loading the image into ${nodes} nodes…`);
   }
@@ -223,7 +223,7 @@ export class IDE {
         if (!this.fs.exists(path) || this.editor.getVersion(path) !== version || this.text(path) !== source) throw new Error('The source changed while the machine was loading. Compile again.');
       });
       this.image = result.image; this.imagePath = imagePath;
-      this.message(`Loaded ${path} · ${count.toLocaleString()} words · ${Math.round(performance.now() - started)} ms`);
+      this.message(`Loaded ${path} (${count.toLocaleString()} words, ${Math.round(performance.now() - started)} ms)`);
       this.emit('image');
     } catch (error) { this.loadFailure = path; this.refreshStale(); this.message(error.message, 'error'); }
     finally { this.busy = false; this.emit('state'); }
@@ -259,7 +259,7 @@ export class IDE {
       },
       onEvent: record => {
         if (record.status === 'failed') this.message([{ type: 'source', path: record.error.path ?? this.buildFile, line: record.error.line ?? 1, column: record.error.column ?? 1, text: `${record.error.path ?? this.buildFile}:${record.error.line ?? 1}` }, `: ${record.error.message}`], 'error');
-        else this.message([`${record.status.toUpperCase()} `, { type: 'target', manifest: record.manifest, target: record.target, text: record.target }, ` · ${record.reason}`]);
+        else this.message([`${record.status.toUpperCase()} `, { type: 'target', manifest: record.manifest, target: record.target, text: record.target }, ` — ${record.reason}`]);
         this.emit('build');
       },
     }); this.emit('build'); this.emit('state');
@@ -288,7 +288,7 @@ export class IDE {
     try {
       const report = await this.builder.build(this.buildFile, target ? [target] : undefined);
       this.lastBuild = { manifest: this.buildFile, report };
-      this.message(`Build complete · ${report.built} built · ${report.skipped} up to date`); return report;
+      this.message(`Build complete: ${report.built} built, ${report.skipped} up to date`); return report;
     } catch (error) { this.buildError = error; throw error; }
     finally { this.busy = false; this.emit('state'); this.emit('build'); }
   }
@@ -302,7 +302,7 @@ export class IDE {
       const image = this.fs.read(path), count = await this.installImage(image, artifact.sourcePath, artifact.sourceText, artifact.nodes, validate, artifact.inputs);
       this.image = image; this.imagePath = path; this.emit('image');
       if (!this.fs.data.session.projectLoaded) this.fs.setSession({ projectLoaded: true });
-      this.message(`Loaded ${path} · ${count.toLocaleString()} words${this.stale ? ' · source changed; rebuild before running' : ''}`);
+      this.message(`Loaded ${path} (${count.toLocaleString()} words${this.stale ? ', source changed; rebuild before running' : ''})`);
     } finally { this.busy = false; this.emit('state'); }
   }
   record(snapshot) {

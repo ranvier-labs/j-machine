@@ -55,12 +55,12 @@ for (const name of requested) {
           frames.push({ cycle, node, frame: fb.frame, width: fb.width, height: fb.height, rgb: Buffer.from(fb.pixels).toString('base64') });
         }
       }
-      if (Date.now() - lastLog > 10000) { lastLog = Date.now(); console.log(`${name}: cycle ${cycle.toLocaleString()} · ${samples.length} samples · ${frames.length} frames · ${((Date.now() - started) / 1000).toFixed(0)}s`); }
+      if (Date.now() - lastLog > 10000) { lastLog = Date.now(); console.log(`${name}: cycle ${cycle.toLocaleString()}, ${samples.length} samples, ${frames.length} frames, ${((Date.now() - started) / 1000).toFixed(0)}s`); }
     }
     const result = simulator.peek(0, 0x300), done = result !== 0n;
     const totals = samples.reduce((t, s) => ({ retired: t.retired + s.retired.reduce((a, b) => a + b, 0), sends: t.sends + s.sends.reduce((a, b) => a + b, 0), dispatches: t.dispatches + s.dispatches.reduce((a, b) => a + b, 0) }), { retired: 0, sends: 0, dispatches: 0 });
     const out = { name, file: p.file, nodes: p.nodes, mesh: variant.mesh, cycles: cycle, done, result: done ? Number(result & 0xffffffffn) : null, sample: p.sample, totals, samples, frames, source, seconds: (Date.now() - started) / 1000 };
     await writeFile(`out/motion/data/${name}.json`, JSON.stringify(out));
-    console.log(`${name}: ${p.nodes} nodes · ${cycle.toLocaleString()} cycles · done=${done} result=${out.result} · ${samples.length} samples · ${frames.length} frames · retired ${totals.retired.toLocaleString()} · sends ${totals.sends.toLocaleString()} · ${out.seconds.toFixed(0)}s`);
+    console.log(`${name}: ${p.nodes} nodes, ${cycle.toLocaleString()} cycles, done=${done} result=${out.result}, ${samples.length} samples, ${frames.length} frames, retired ${totals.retired.toLocaleString()}, sends ${totals.sends.toLocaleString()}, ${out.seconds.toFixed(0)}s`);
   } finally { simulator.destroy(); }
 }

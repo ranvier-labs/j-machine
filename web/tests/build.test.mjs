@@ -93,7 +93,7 @@ test('compiler failure and edits during a build retain the last successful outpu
 test('quoted build paths and typed listener selections retain their exact values', () => {
   const parsed = parseBuild('build "out image": copy "my file.c"\ndefault "out image"', graphPath);
   assert.equal(parsed.targets.values().next().value.inputs[0], '/home/user/my file.c');
-  const text = 'Loaded /home/user/my file.c:12:3 on node 1 · line 7';
+  const text = 'Loaded /home/user/my file.c:12:3 on node 1, line 7';
   const parts = presentText(text, ['/home/user', '/home/user/my file.c'], '/home/user/main.c');
   assert.equal(textOf(parts), text);
   assert.deepEqual(parts.filter(part => typeof part !== 'string').map(part => [part.type, presentationValue(part)]), [

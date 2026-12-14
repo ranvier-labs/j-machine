@@ -9,7 +9,7 @@ export function machineWindow(ide) {
   strip.append(topology, cycle);
   const stage = element('div', 'machine-stage'), canvas = element('canvas'); canvas.ariaLabel = 'Node activity. Click a node to inspect it.'; stage.append(canvas);
   const legend = element('div', 'machine-legend'); legend.innerHTML = '<span><i></i> idle</span><span><i class="active"></i> retiring instructions</span><span><i class="selected-node"></i> selected</span>';
-  const result = element('div', 'machine-result'), label = element('span', 'machine-result-label', 'MAIN RESULT · node 0 · word 0x300'), value = element('strong', 'machine-result-value', '—');
+  const result = element('div', 'machine-result'), label = element('span', 'machine-result-label', 'MAIN RESULT (node 0, word 0x300)'), value = element('strong', 'machine-result-value', '—');
   const reason = element('div', 'machine-reason', 'Compile & Run a C buffer to load a machine.');
   result.append(label, value); root.append(strip, stage, legend, result, reason);
   let cells = [];
@@ -38,13 +38,13 @@ export function machineWindow(ide) {
     const debug = ide.debug, snapshot = debug?.snapshot;
     if (!snapshot) { topology.textContent = 'NO MACHINE'; cycle.textContent = ''; value.textContent = '—'; result.classList.remove('complete'); reason.textContent = ide.machineReason() || 'Compile & Run a C buffer to load a machine.'; draw(); return; }
     const mesh = ide.variants.find(v => v.nodes === ide.simulator.nodes)?.mesh ?? '';
-    topology.textContent = `${basename(ide.compiledPath ?? '')} · ${ide.simulator.nodes} NODES · ${mesh.replaceAll('x', ' × ')}`;
+    topology.textContent = `${basename(ide.compiledPath ?? '')}, ${ide.simulator.nodes} NODES (${mesh.replaceAll('x', ' × ')})`;
     const packets = ide.network?.packets.size ?? 0;
-    cycle.textContent = `CYCLE ${snapshot.cycle.toLocaleString()}${packets ? ` · ${packets} PACKETS` : ''}`;
+    cycle.textContent = `CYCLE ${snapshot.cycle.toLocaleString()}${packets ? `, ${packets} PACKETS` : ''}`;
     const word = ide.simulator.peek(0, 0x300), complete = word !== debug.initialResult;
     value.textContent = complete ? describeWord(word) : debug.running ? 'running…' : 'not returned yet';
     result.classList.toggle('complete', complete);
-    reason.textContent = debug.running ? 'Executing · F5 pauses' : ide.machineReason() || debug.stopReason.message;
+    reason.textContent = debug.running ? 'Executing (F5 pauses)' : ide.machineReason() || debug.stopReason.message;
     draw();
   }, { root }); render();
   canvas.onclick = event => {

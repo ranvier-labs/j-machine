@@ -244,7 +244,7 @@ export class WorkbenchEditor {
     this.breakpointDecorations.set(breakpoints.filter(bp => bp.line).map(bp => ({
       range: new monaco.Range(bp.line, 1, bp.line, 1), options: {
         glyphMarginClassName: !stale && info.entries.has(bp.line) ? 'breakpoint-glyph' : 'breakpoint-pending-glyph',
-        glyphMarginHoverMessage: { value: !stale && info.entries.has(bp.line) ? 'Source breakpoint · F9 to remove' : 'Pending breakpoint · compile an executable source line' },
+        glyphMarginHoverMessage: { value: !stale && info.entries.has(bp.line) ? 'Source breakpoint (F9 to remove)' : 'Pending breakpoint (compile an executable source line)' },
         stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
       },
     })));

@@ -48,11 +48,11 @@ export function packetsWindow(ide) {
     add.disabled = !ide.debug || !!ide.archiveTrace;
     if (!t) { status.textContent = 'Load a machine to capture network events.'; return; }
     if (document.activeElement !== filter) filter.value = t.filter;
-    status.textContent = `${t.archived ? 'ARCHIVE' : t.cursor !== null ? 'HISTORY' : 'LIVE'} · ${t.packets.size} packets · ${t.events.length} events · ${t.dropped} dropped · ${t.evicted} older events / ${t.evictedPackets} packets expired${t.selectedLink ? ` · ${linkLabel(t.selectedLink)}` : ''}`;
+    status.textContent = `${t.archived ? 'ARCHIVE' : t.cursor !== null ? 'HISTORY' : 'LIVE'}: ${t.packets.size} packets, ${t.events.length} events, ${t.dropped} dropped, ${t.evicted} older events / ${t.evictedPackets} packets expired${t.selectedLink ? `, ${linkLabel(t.selectedLink)}` : ''}`;
     const packets = t.visiblePackets(), shown = packets.slice(-500);
     const tabPacket = shown.find(p => p.id === t.selectedPacket) ?? shown[0];
     for (const p of shown) {
-      const row = button(`${packetLabel(p)}  ${p.delivered ? `${p.delivered - (p.injected ?? p.sent)} cycles` : 'in flight'}${p.incomplete ? ' · incomplete' : ''}`, `Inspect packet ${p.id}`, () => selectPacket(ide, p.id), 'packet-row');
+      const row = button(`${packetLabel(p)}  ${p.delivered ? `${p.delivered - (p.injected ?? p.sent)} cycles` : 'in flight'}${p.incomplete ? ' (incomplete)' : ''}`, `Inspect packet ${p.id}`, () => selectPacket(ide, p.id), 'packet-row');
       row.dataset.id = p.id; row.dataset.focusKey = `packet-${p.id}`; row.setAttribute('role', 'option');
       row.setAttribute('aria-selected', String(p.id === t.selectedPacket)); row.tabIndex = p === tabPacket ? 0 : -1;
       list.append(row);
@@ -117,7 +117,7 @@ export function geometryWindow(ide) {
   svg.append(baseLayer, trafficLayer, overlayLayer, nodeLayer);
   stage.append(svg);
   const accessible = element('div', 'sr-only'); accessible.id = 'mesh-selection'; stage.append(accessible); stage.setAttribute('aria-describedby', accessible.id);
-  const legend = element('div', 'network-status', 'Arrows move · PgUp/PgDn slice · Enter inspect · amber observed route · dashed expected route · red stalled');
+  const legend = element('div', 'network-status', 'Arrows move | PgUp/PgDn slice | Enter inspect | amber: observed route | dashed: expected route | red: stalled');
   root.append(tools, info, stage, legend);
   let selected = 0;
   let cachedLayoutKey = null;
@@ -250,7 +250,7 @@ export function geometryWindow(ide) {
     const xyz = coordinates(selected, t.dims), axes = planeAxes(plane.value), slice = xyz[axes[2]], p = t.packets.get(t.selectedPacket), state = t.stateAt();
     // Auto: a narrow window cannot show eight readable slices; use the 3D overview there.
     const view = mode.value !== 'auto' ? mode.value : t.dims[axes[2]] > 1 && stage.clientWidth < 560 ? 'iso' : 'slices';
-    info.textContent = `${t.mesh.replaceAll('x', ' × ')} · N${selected} (${xyz.join(', ')}) · ${'XYZ'[axes[2]]}=${slice} · cycle ${t.cursor ?? t.cycle}${t.cursor !== null ? ' · HISTORY' : ''}`;
+    info.textContent = `${t.mesh.replaceAll('x', ' × ')}, N${selected} (${xyz.join(', ')}), ${'XYZ'[axes[2]]}=${slice}, cycle ${t.cursor ?? t.cycle}${t.cursor !== null ? ' (HISTORY)' : ''}`;
     accessible.textContent = info.textContent;
 
     const layoutKey = `${t.mesh}|${view}|${plane.value}|${view === 'slice' ? slice : 'all'}`;
@@ -321,12 +321,12 @@ export function waitingWindow(ide) {
     if (!t) { body.append(element('p', 'empty-state', 'Load a machine first.')); return; }
     const state = t.stateAt(), cycle = t.cursor ?? t.cycle;
     body.append(element('h3', '', 'Receive queues'));
-    for (const q of state.queues.filter(q => q.node === node)) fields(body, [[`Priority ${q.priority}`, `${q.occupancy}/${q.capacity} words${q.disabled ? ' · disabled' : ''}`], ['Queue head', `0x${q.head.toString(16)}`]]);
+    for (const q of state.queues.filter(q => q.node === node)) fields(body, [[`Priority ${q.priority}`, `${q.occupancy}/${q.capacity} words${q.disabled ? ' (disabled)' : ''}`], ['Queue head', `0x${q.head.toString(16)}`]]);
     body.append(element('h3', '', 'Blocked routing inputs'));
     const waits = state.waits.filter(w => w.node === node);
     if (!waits.length) body.append(element('p', 'empty-state', 'No routing stall observed at this cycle.'));
     for (const w of waits) {
-      const row = element('section', 'wait-row'); row.append(element('p', '', `${PORTS[w.input]} → ${PORTS[w.port]} / P${w.priority} · ${WAIT_REASONS[w.reason]} · ${w.duration ?? 1} cycles`));
+      const row = element('section', 'wait-row'); row.append(element('p', '', `${PORTS[w.input]} → ${PORTS[w.port]} / P${w.priority}: ${WAIT_REASONS[w.reason]} (${w.duration ?? 1} cycles)`));
       if (w.packet) row.append(packetButton(ide, w.packet));
       const next = neighbor(node, w.port, t.dims);
       if (next !== null && next !== node) row.append(button(`Follow to N${next}`, 'Follow this blocked link downstream', () => { ide.perform(() => ide.selectNode(next)); }));
@@ -342,12 +342,12 @@ export function waitingWindow(ide) {
     for (const original of t.packets.values()) {
       const p = t.packetAt(original.id, cycle);
       if (p.returnNode !== node || p.returnWords < 1 || p.sent > cycle || p.resolved) continue;
-      const row = element('div', 'wait-row'); row.append(element('p', '', `Result mailbox 0x${p.returnAddress.toString(16)} · requested from N${p.destination} · ${p.delivered ? 'delivered, awaiting reply' : 'in transit'}`), packetButton(ide, p.id), button('Send source', 'Visit the call that allocated this future', act(ide, () => ide.visitTraceSource(p.sourceIp)))); body.append(row);
+      const row = element('div', 'wait-row'); row.append(element('p', '', `Result mailbox 0x${p.returnAddress.toString(16)}, requested from N${p.destination} (${p.delivered ? 'delivered, awaiting reply' : 'in transit'})`), packetButton(ide, p.id), button('Send source', 'Visit the call that allocated this future', act(ide, () => ide.visitTraceSource(p.sourceIp)))); body.append(row);
     }
     body.append(element('h3', '', 'Future observations'));
     const future = [...t.futureWaits.values()].filter(f => f.node === node && f.cycle <= cycle);
     if (!future.length) body.append(element('p', 'empty-state', 'No future fault recorded for this node.'));
-    for (const f of future) { const row = element('div', 'wait-row'); row.append(element('p', '', `${describeWord(BigInt(f.token ?? f.value))} · fault ${f.aux} at ${f.cycle}${f.resolved && f.resolved <= cycle ? ` · resolved at ${f.resolved}` : ' · no matching resolution observed'}`), button('Fault source', 'Visit the instruction that forced this future', act(ide, () => ide.visitTraceSource(f.ip)))); body.append(row); }
+    for (const f of future) { const row = element('div', 'wait-row'); row.append(element('p', '', `${describeWord(BigInt(f.token ?? f.value))}, fault ${f.aux} at ${f.cycle}${f.resolved && f.resolved <= cycle ? `, resolved at ${f.resolved}` : ', no matching resolution observed'}`), button('Fault source', 'Visit the instruction that forced this future', act(ide, () => ide.visitTraceSource(f.ip)))); body.append(row); }
     for (const f of [...t.futureWrites.values()].filter(f => f.node === node && f.cycle <= cycle).slice(-20)) body.append(element('div', 'word-row', `@${f.cycle} [0x${f.aux.toString(16)}] ${describeWord(BigInt(f.before ?? 0))} → ${describeWord(BigInt(f.value))}`));
     if (t.cursor !== null && t.evicted) body.prepend(element('p', 'error-text', 'Older events expired; historical reservations and queues may be incomplete.'));
   }, { root }); render(); return { id: 'waiting', title: 'WAITING', element: root, onFocus: () => tools.querySelector('button').focus() };
@@ -370,7 +370,7 @@ export function historyWindow(ide) {
   const render = observe(ide, ['network', 'machine', 'state'], () => {
     const t = activeTrace(ide); list.replaceChildren(); if (!t) { status.textContent = 'No trace loaded.'; return; }
     timeline.min = String(t.events[0]?.cycle ?? 0); timeline.max = String(t.cycle); timeline.value = String(t.cursor ?? t.cycle);
-    status.textContent = `${t.archived ? 'ARCHIVE' : t.cursor !== null ? 'HISTORY' : 'LIVE'} · cycle ${t.cursor ?? t.cycle} / ${t.cycle}${t.selectedPacket ? ` · packet #${t.selectedPacket}` : ''} · ${t.dropped} dropped · ${t.evicted} expired`;
+    status.textContent = `${t.archived ? 'ARCHIVE' : t.cursor !== null ? 'HISTORY' : 'LIVE'}: cycle ${t.cursor ?? t.cycle} / ${t.cycle}${t.selectedPacket ? `, packet #${t.selectedPacket}` : ''}, ${t.dropped} dropped, ${t.evicted} expired`;
     const events = t.events.filter(e => !t.selectedPacket || e.packet === t.selectedPacket), index = t.selectedEvent ? events.findIndex(e => e.id === t.selectedEvent) : events.length - 1;
     const start = Math.max(0, index - 60), shown = events.slice(start, start + 160), tabEvent = shown.find(e => e.id === t.selectedEvent) ?? shown[0];
     for (const e of shown) { const row = button(`@${e.cycle}  N${e.node} P${e.priority}  ${EVENT_NAMES[e.kind]}${e.packet ? `  #${e.packet}` : ''}${e.kind <= 5 ? `  ${PORTS[e.port]}` : ''}  ${wordHex(BigInt(e.value))}`, `Inspect event ${e.id} at cycle ${e.cycle}`, () => selectEvent(e.id), 'event-row'); row.dataset.id = e.id; row.dataset.focusKey = `event-${e.id}`; row.setAttribute('role', 'option'); row.setAttribute('aria-selected', String(e.id === t.selectedEvent)); row.tabIndex = e === tabEvent ? 0 : -1; list.append(row); }

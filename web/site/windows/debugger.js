@@ -46,10 +46,10 @@ export function debuggerWindow(ide) {
     for (const control of [read, watch, addAddress, node]) control.disabled = !debug || running || ide.busy;
     fault.checked = !!ide.breakOnFault;
     if (document.activeElement !== budget) budget.value = String(ide.maxCycles);
-    loaded.textContent = ide.compiledPath ? `${ide.simulator.nodes} NODES · ${ide.compiledPath}${ide.stale ? ' · SOURCE CHANGED' : ''}` : 'No image loaded'; loaded.disabled = !ide.compiledPath || !ide.fs.exists(ide.compiledPath);
+    loaded.textContent = ide.compiledPath ? `${ide.simulator.nodes} NODES, ${ide.compiledPath}${ide.stale ? ' (SOURCE CHANGED)' : ''}` : 'No image loaded'; loaded.disabled = !ide.compiledPath || !ide.fs.exists(ide.compiledPath);
     loaded.classList.toggle('error-text', ide.stale);
     tag.textContent = ide.busy ? 'BUSY' : running ? 'RUN' : ide.loadFailure ? 'LOAD FAILED' : ide.stale ? 'STALE' : debug?.stopReason.type.toUpperCase() ?? 'BOOT';
-    reason.textContent = running ? `Executing · node ${ide.selectedNode} · Pause to stop` : ide.machineReason() || debug?.stopReason.message || 'Build and load a project image, or compile a C buffer.';
+    reason.textContent = running ? `Executing on node ${ide.selectedNode} (Pause to stop)` : ide.machineReason() || debug?.stopReason.message || 'Build and load a project image, or compile a C buffer.';
     if (snapshot) {
       if (nodeCount !== ide.simulator.nodes) { nodeCount = ide.simulator.nodes; node.replaceChildren(...Array.from({ length: nodeCount }, (_, i) => new Option(String(i), String(i)))); }
       node.value = String(ide.selectedNode); const current = snapshot.nodes[ide.selectedNode], previous = ide.previous?.nodes[ide.selectedNode];
@@ -60,10 +60,10 @@ export function debuggerWindow(ide) {
       }));
       if (!running && /^(?:0x)?[0-9a-f]{1,5}$/i.test(memoryAddress.value.trim())) readMemory();
     }
-    breakpointLabel.textContent = `BREAKPOINTS · ${ide.activePath ? basename(ide.activePath) : 'NO BUFFER'}`;
+    breakpointLabel.textContent = `BREAKPOINTS: ${ide.activePath ? basename(ide.activePath) : 'NO BUFFER'}`;
     breakpoints.replaceChildren(...ide.breakpoints().map(bp => {
       const row = element('li'), bound = ide.activePath === ide.compiledPath && !ide.stale && debug?.info.entries.has(bp.line);
-      row.append(button(`L${bp.line} · ${bound ? 'bound' : 'pending'}`, `Reveal breakpoint on line ${bp.line}`, () => ide.perform(() => ide.reveal(ide.activePath, bp.line)), 'text-button'), button('×', `Remove source breakpoint on line ${bp.line}`, () => ide.perform(() => ide.toggleBreakpoint(bp.line)), 'text-button')); return row;
+      row.append(button(`L${bp.line} (${bound ? 'bound' : 'pending'})`, `Reveal breakpoint on line ${bp.line}`, () => ide.perform(() => ide.reveal(ide.activePath, bp.line)), 'text-button'), button('×', `Remove source breakpoint on line ${bp.line}`, () => ide.perform(() => ide.toggleBreakpoint(bp.line)), 'text-button')); return row;
     }));
     for (const bp of ide.addressBreakpoints) {
       const row = element('li'); row.append(element('span', '', `N${bp.node} IP ${hexAddress(bp.address)}`), button('×', 'Remove instruction breakpoint', () => { ide.removeAddressBreakpoint(bp); }, 'text-button')); breakpoints.append(row);

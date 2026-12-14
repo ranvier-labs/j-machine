@@ -41,7 +41,7 @@ export function filesWindow(ide) {
   }));
   const versions = button('Versions', 'Recover an earlier saved version as a new file', () => {
     const entry = selectedEntry();
-    ide.services.choose(entry.history.map(version => ({ label: `Version ${version.revision}`, detail: `${entry.path} · ${new Date(version.modified).toLocaleString()}`,
+    ide.services.choose(entry.history.map(version => ({ label: `Version ${version.revision}`, detail: `${entry.path}, ${new Date(version.modified).toLocaleString()}`,
       run: () => ide.perform(() => {
         const path = ide.uniquePath(`${dirname(entry.path)}/${basename(entry.path).replace(/(\.[^.]*)?$/, `-v${version.revision}$1`)}`);
         ide.fs.create(path, version.content, entry.metadata); ide.openFile(path); selected = path; render();
@@ -76,7 +76,7 @@ export function filesWindow(ide) {
       row.setAttribute('role','treeitem'); row.setAttribute('aria-level',String(depth+1)); row.setAttribute('aria-selected',String(entry.path===selected)); row.tabIndex=entry.path===selected?0:-1;
       row.dataset.path = entry.path; row.dataset.focusKey = `file-${entry.path}`;
       row.style.paddingLeft = `${10 + depth * 14}px`;
-      row.append(element('span', 'file-icon', directory ? isOpen ? '▾' : '▸' : '·'), element('span', 'file-name', depth === 0 ? `${entry.path}/` : entry.name + (directory ? '/' : '')));
+      row.append(element('span', 'file-icon', directory ? isOpen ? '▾' : '▸' : '-'), element('span', 'file-name', depth === 0 ? `${entry.path}/` : entry.name + (directory ? '/' : '')));
       const modified = !directory && ide.dirty(entry.path);
       row.append(element('span', 'file-mark', modified ? '●' : entry.readOnly ? 'R' : entry.generated ? 'G' : ''));
       if (directory) row.setAttribute('aria-expanded', String(isOpen)); tree.append(row);
@@ -87,7 +87,7 @@ export function filesWindow(ide) {
     for (const path of roots) visit(ide.fs.stat(path), 0);
     const entry = selectedEntry(), protectedPath = ['/home/user', '/examples', '/build'].includes(entry.path);
     selection.textContent = entry.path; selection.title = entry.path;
-    metadata.textContent = entry.kind === 'directory' ? `${ide.fs.list(entry.path).length} entries${entry.readOnly ? ' · read only' : ''}` : `${new TextEncoder().encode(ide.fs.read(entry.path)).length.toLocaleString()} bytes · v${entry.revision}${entry.readOnly ? ' · read only' : ''}`;
+    metadata.textContent = entry.kind === 'directory' ? `${ide.fs.list(entry.path).length} entries${entry.readOnly ? ', read only' : ''}` : `${new TextEncoder().encode(ide.fs.read(entry.path)).length.toLocaleString()} bytes, v${entry.revision}${entry.readOnly ? ', read only' : ''}`;
     rename.disabled = remove.disabled = protectedPath || !!entry.readOnly;
     copy.disabled = protectedPath; versions.disabled = entry.kind !== 'file' || !entry.history?.length;
     for (const control of [rename, copy, remove, versions]) control.hidden = control.disabled;

@@ -55,7 +55,7 @@ if (stills) {
     await page.evaluate(t => window.seek(t), i / FPS);
     const png = await page.screenshot({ type: 'png', animations: 'disabled', caret: 'hide' });
     if (!ff.stdin.write(png)) await new Promise(resolve => ff.stdin.once('drain', resolve));
-    if (i % 150 === 0) console.log(`frame ${i}/${frames} · ${((Date.now() - started) / 1000).toFixed(0)}s`);
+    if (i % 150 === 0) console.log(`frame ${i}/${frames}, ${((Date.now() - started) / 1000).toFixed(0)}s`);
   }
   ff.stdin.end(); await finished;
   const small = output.replace(/\.mp4$/, '_720p.mp4');

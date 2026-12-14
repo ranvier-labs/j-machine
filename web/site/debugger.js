@@ -79,7 +79,7 @@ export class DebuggerController {
         if (!bp.enabled || (bp.node !== null && bp.node !== node.index) || bp.phase !== ipPhase(node.ip)) continue;
         const addresses = bp.line === undefined ? [bp.address] : this.info.entries.get(bp.line) ?? [];
         if (addresses.includes(ipAddress(node.ip))) return { type: 'breakpoint', id: bp.id, node: node.index, key,
-          message: `Breakpoint · node ${node.index} · ${bp.line ? `line ${bp.line}` : `0x${ipAddress(node.ip).toString(16).padStart(5, '0')}`}` };
+          message: `Breakpoint on node ${node.index}, ${bp.line ? `line ${bp.line}` : `0x${ipAddress(node.ip).toString(16).padStart(5, '0')}`}` };
       }
     }
     return null;
@@ -88,18 +88,18 @@ export class DebuggerController {
   checkStops(previous) {
     const snapshot = this.snapshot;
     const fatal = snapshot.nodes.find(node => node.catastrophe);
-    if (fatal) return { type: 'fault', node: fatal.index, message: `Catastrophe · node ${fatal.index}` };
+    if (fatal) return { type: 'fault', node: fatal.index, message: `Catastrophe on node ${fatal.index}` };
     if (this.breakOnFault) {
       const fault = snapshot.nodes.find((node, i) => (node.faultMode && !previous.nodes[i].faultMode)
         || node.fault !== previous.nodes[i].fault);
-      if (fault) return { type: 'fault', node: fault.index, message: `Fault ${fault.fault} · node ${fault.index}` };
+      if (fault) return { type: 'fault', node: fault.index, message: `Fault ${fault.fault} on node ${fault.index}` };
     }
     for (const watch of this.watchpoints.values()) {
       const value = this.simulator.peek(watch.node, watch.address);
       if (value !== watch.value) {
         const before = watch.value; watch.value = value;
         return { type: 'watchpoint', node: watch.node, id: watch.id,
-          message: `Watch · node ${watch.node} · 0x${watch.address.toString(16).padStart(5, '0')} · ${describeWord(before)} → ${describeWord(value)}` };
+          message: `Watch on node ${watch.node}, 0x${watch.address.toString(16).padStart(5, '0')}: ${describeWord(before)} → ${describeWord(value)}` };
       }
     }
     const result = this.simulator.peek(0, 0x300);
@@ -176,11 +176,11 @@ export class DebuggerController {
           if (stop) return this.stop(stop);
           const node = this.snapshot.nodes[this.selectedNode];
           if (mode === 'instruction' && node.retired > first.nodes[this.selectedNode].retired) {
-            return this.stop({ type: 'instruction', message: `Instruction retired · node ${this.selectedNode}` });
+            return this.stop({ type: 'instruction', message: `Instruction retired on node ${this.selectedNode}` });
           }
           if (mode === 'source' && this.sourceLocation()?.line !== undefined
             && this.sourceLocation().line !== startLine) {
-            return this.stop({ type: 'source', message: `Source step · node ${this.selectedNode} · line ${this.sourceLocation().line}` });
+            return this.stop({ type: 'source', message: `Source step on node ${this.selectedNode}, line ${this.sourceLocation().line}` });
           }
         } while (elapsed < limit && performance.now() < until);
         this.onUpdate(this.snapshot);

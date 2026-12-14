@@ -46,7 +46,7 @@ test('edit the example, recompile with Cmd/Ctrl+Enter, and see the new result', 
   await expect(status(page)).toHaveText(/Main returned INT\(120\)/);
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+s' : 'Control+s');
   await expect(status(page)).toHaveText(/Saved \/home\/user\/main\.c/);
-  await expect(page.locator('.buffer-path span').last()).toHaveText(/SAVED · v2/);
+  await expect(page.locator('.buffer-path span').last()).toHaveText(/SAVED, v2/);
 });
 
 test('set a source breakpoint, stop on it, step, and continue', async ({ page }) => {
@@ -57,7 +57,7 @@ test('set a source breakpoint, stop on it, step, and continue', async ({ page })
   for (let i = 0; i < 5; i++) await page.keyboard.press('ArrowDown');
   await page.keyboard.press('F9');
   const debuggerWindow = page.locator('[data-window=debugger]');
-  await expect(debuggerWindow.locator('.compact-list li').first()).toContainText('L6 · bound');
+  await expect(debuggerWindow.locator('.compact-list li').first()).toContainText('L6 (bound)');
   await expect(page.locator('.breakpoint-glyph')).toHaveCount(1);
   await page.keyboard.press('F5');
   await expect(debuggerWindow.locator('.state-tag')).toHaveText('BREAKPOINT');
@@ -132,7 +132,7 @@ test('the graphics build shows all four Mandelbrot tiles without choosing a mosa
   await listener(page, 'tile graphics');
   await listener(page, 'run');
   const display = page.locator('[data-window=display]');
-  await expect(display.locator('.network-status')).toHaveText(/distributed_mandelbrot\.c · NODES 0–3/, { timeout: 60_000 });
+  await expect(display.locator('.network-status')).toHaveText(/distributed_mandelbrot\.c, NODES 0–3/, { timeout: 60_000 });
   await expect(display.locator('select').first()).toHaveValue('auto');
 });
 
@@ -145,9 +145,9 @@ test('the 512-node mesh reports fetch and instantiate stages and loads', async (
   await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: 16 * 1024 * 1024, uploadThroughput: -1 });
   await page.locator('#node-count').selectOption('512');
   await page.locator('#compile-buffer').click();
-  await expect(status(page)).toHaveText(/Fetching the 512-node simulator · [\d.]+ MB \/ [\d.]+ MB/, { timeout: 30_000 });
+  await expect(status(page)).toHaveText(/Fetching the 512-node simulator \([\d.]+ MB \/ [\d.]+ MB\)/, { timeout: 30_000 });
   await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  await expect(status(page)).toHaveText(/Loaded \/home\/user\/main\.c · 714,240 words/, { timeout: 120_000 });
+  await expect(status(page)).toHaveText(/Loaded \/home\/user\/main\.c \(714,240 words/, { timeout: 120_000 });
   await expect(page.locator('.loaded-source')).toContainText('512 NODES');
   await expect(page.locator('[data-window=geometry] .network-status').first()).toContainText('8 × 8 × 8');
   await page.keyboard.press('F5');
@@ -167,6 +167,6 @@ test('edits, open buffers, and the layout survive a reload', async ({ page }) =>
   await expect(page.locator('.buffer-tab')).toHaveCount(2);
   await expect(page.locator('[data-window=debugger]')).toBeHidden();
   await page.locator('.buffer-tab button', { hasText: 'main.c' }).click();
-  await expect(page.locator('.buffer-path span').last()).toHaveText(/MODIFIED · draft retained/);
+  await expect(page.locator('.buffer-path span').last()).toHaveText(/MODIFIED \(draft retained\)/);
   await expect(page.locator('.source-editor')).toContainText('return 9;');
 });

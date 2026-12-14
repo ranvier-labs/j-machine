@@ -39,5 +39,5 @@ export function presentationValue(value) {
 }
 export function presentationHelp(value) {
   const action = { command: 'Recall command', path: 'Visit pathname', source: 'Visit source location', node: 'Inspect node', target: 'Inspect build target', packet: 'Inspect packet', documentation: 'Read documentation' }[value.type] ?? 'Select value';
-  return `${action}: ${presentationValue(value)} · Enter visits; Shift+Enter or Shift-click inserts into the listener`;
+  return `${action}: ${presentationValue(value)} (Enter visits; Shift+Enter or Shift-click inserts into the listener)`;
 }

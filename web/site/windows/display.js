@@ -41,7 +41,7 @@ export function displayWindow(ide) {
     const layoutHeight = h * Math.ceil(frames.length / tileColumns);
     resizeCanvas(layoutWidth, layoutHeight);
     const ctx = canvas.getContext('2d'); frames.forEach((f, i) => ctx.putImageData(new ImageData(f.pixels, f.width, f.height), (i % tileColumns) * w, Math.floor(i / tileColumns) * h)); size();
-    status.textContent = `${basename(ide.compiledPath ?? '')} · ${frames.length === 1 ? `NODE ${frames[0].node}` : `NODES ${first}–${first + count - 1}, row order`} · ${w}×${h} pixels per node · frame ${frames[0].frame ?? '—'} · cycle ${ide.debug.snapshot.cycle}`; inspect();
+    status.textContent = `${basename(ide.compiledPath ?? '')}, ${frames.length === 1 ? `NODE ${frames[0].node}` : `NODES ${first}–${first + count - 1} (row order)`}, ${w}×${h} pixels per node, frame ${frames[0].frame ?? '—'}, cycle ${ide.debug.snapshot.cycle}`; inspect();
   }, { root });
   view.onchange = render; palette.onchange = render;
   canvas.onkeydown = e => {

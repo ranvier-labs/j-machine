@@ -15,7 +15,7 @@ export function buildWindow(ide) {
     ide.fs.create(path, DEFAULT_BUILD); ide.selectBuildFile(path); ide.openFile(path);
   } }));
   toolbar.append(select, target, build, loadSelected, edit, create, button('Guide', 'Read the project build guide', () => ide.services.openDocumentation('build')));
-  const summary = element('div', 'build-summary', 'Preparing build system…'), targets = element('div', 'build-targets'), hint = element('p', 'build-hint', 'jmc: compile one C program · copy: produce a file · phony: group targets. Changed inputs rebuild their dependents.');
+  const summary = element('div', 'build-summary', 'Preparing build system…'), targets = element('div', 'build-targets'), hint = element('p', 'build-hint', 'jmc: compile one C program; copy: produce a file; phony: group targets. Changed inputs rebuild their dependents.');
   const workflow = element('p', 'build-workflow', 'Select target → Build → Load → Run (F5)');
   root.append(workflow, toolbar, summary, targets, hint);
   const render = observe(ide, ['build', 'files', 'state'], () => {
@@ -35,7 +35,7 @@ export function buildWindow(ide) {
     }
     catch (error) { summary.textContent = error.message; summary.classList.add('error-text'); target.replaceChildren(new Option('Invalid graph', '')); target.disabled = true; return; }
     summary.classList.toggle('error-text', !!ide.buildError);
-    summary.textContent = ide.buildError ? ide.buildError.message : `${graph.targets.size} targets · defaults: ${graph.defaults.map(path => graph.targets.get(path).label).join(', ')}`;
+    summary.textContent = ide.buildError ? ide.buildError.message : `${graph.targets.size} targets, defaults: ${graph.defaults.map(path => graph.targets.get(path).label).join(', ')}`;
     for (const step of graph.targets.values()) {
       const row = element('section', `build-target${ide.buildTarget === step.target ? ' selected' : ''}`), heading = element('div', 'build-target-heading');
       const visit = button(step.label, `Visit target ${step.target}`, () => ide.perform(() => ide.fs.exists(step.target) ? ide.openFile(step.target) : ide.reveal(graph.path, step.line)), 'text-button');

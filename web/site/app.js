@@ -72,7 +72,7 @@ async function initialize() {
     storage, aliases: WINDOW_ALIASES,
     onChange: layout => { el('focused-window').textContent = layout.focused ? manager.registry.get(layout.focused).title : 'DESKTOP'; },
     onSplit: (id, edge) => palette.open([...manager.registry.values()].filter(tool => tool.id !== id).map(tool => ({
-      label: `${tool.title}`, detail: `${edge === 'right' ? 'To the right of' : 'Below'} ${manager.registry.get(id).title}${manager.visible(tool.id) ? ' · move existing window' : ''}`,
+      label: `${tool.title}`, detail: `${edge === 'right' ? 'To the right of' : 'Below'} ${manager.registry.get(id).title}${manager.visible(tool.id) ? ' (move existing window)' : ''}`,
       run: () => ide.perform(() => manager.visible(tool.id) ? manager.move(tool.id, id, edge) : manager.open(tool.id, { relativeTo: id, edge })),
     })), { title: 'Split window', label: 'Tool to place in the split', placeholder: 'Find a tool…', verb: 'Place', help: 'workspace' }),
   });
@@ -80,7 +80,7 @@ async function initialize() {
   const windows = [files, editor, machineWindow(ide), geometryWindow(ide), debuggerWindow(ide), listener, tutorial, problemsWindow(ide), traceWindow(ide), imageWindow(ide), buildWindow(ide), packetsWindow(ide), waitingWindow(ide), historyWindow(ide), displayWindow(ide), documentation];
   windows.forEach(tool => manager.register(tool));
   const act = run => () => ide.perform(run);
-  const fileEntries = () => fs.files().map(path => ({ label: path, detail: `${ide.openPaths.includes(path) ? 'Open buffer' : 'Visit file'}${fs.stat(path).readOnly ? ' · read only' : ''}`, run: act(() => ide.openFile(path)) }));
+  const fileEntries = () => fs.files().map(path => ({ label: path, detail: `${ide.openPaths.includes(path) ? 'Open buffer' : 'Visit file'}${fs.stat(path).readOnly ? ', read only' : ''}`, run: act(() => ide.openFile(path)) }));
   const saveAs = act(() => {
     if (!ide.activePath) throw new Error('Select a buffer first.');
     requestPath({ title: 'Write buffer to pathname', value: ide.uniquePath(`/home/user/${basename(ide.activePath)}`), submit: 'Write file', run: path => ide.saveAs(path) });
@@ -115,7 +115,7 @@ async function initialize() {
     const tool = manager.registry.get(focused()); if (!tool) return;
     palette.open([...tool.element.querySelectorAll('button,input:not([hidden]),select,summary')].filter(e => !e.disabled && !e.matches('.packet-row,.event-row,.file-row')).map((control,index) => ({
       label: control.getAttribute('aria-label') || control.title || control.textContent || `Control ${index+1}`,
-      detail: `${tool.title} · ${control.tagName.toLowerCase()}`, run: () => { manager.focus(tool.id,false); if(control.matches('button,summary'))control.click();else control.focus(); },
+      detail: `${tool.title} (${control.tagName.toLowerCase()})`, run: () => { manager.focus(tool.id,false); if(control.matches('button,summary'))control.click();else control.focus(); },
     })), { title: `${tool.title} controls`, label: 'Window control', placeholder: 'Find a control…', verb: 'Activate', help: toolHelp(tool.id) });
   };
   const showCommands = () => palette.open([...registry.entries(focused(), { allScopes: true }), ...fileEntries().map(entry=>({...entry,group:'Files',help:'files'}))], { shortcut: 'M-x', fallback: command => { manager.open('listener'); ide.command(command); } });
@@ -133,7 +133,7 @@ async function initialize() {
   register('compile','Compile & Load buffer',()=>ide.compile(),['Mod+Enter'],undefined,{help:'editor'});
   register('build','Build project',()=>ide.build(),['Mod+b']);
   register('load-project','Load selected project image',()=>chooseProjectImage(ide));
-  register('examples','Browse example programs',()=>palette.open(sources.map(example=>({label:example.title,detail:`${example.nodes} nodes · ${example.blurb}`,run:()=>ide.openFile(`/examples/${example.file}`)})),{title:'Example programs',label:'Example program',placeholder:'Find an example…',verb:'Open',help:'examples'}));
+  register('examples','Browse example programs',()=>palette.open(sources.map(example=>({label:example.title,detail:`${example.nodes} nodes — ${example.blurb}`,run:()=>ide.openFile(`/examples/${example.file}`)})),{title:'Example programs',label:'Example program',placeholder:'Find an example…',verb:'Open',help:'examples'}));
   register('build-graph','Edit build graph',()=>ide.openFile(ide.buildFile));
   register('use-buffer-build','Use buffer as project graph',()=>ide.selectBuildFile(ide.activePath),[],undefined,{help:'build'});
   register('load-built-image','Load built image',()=>palette.open(fs.files().filter(p=>fs.stat(p).metadata?.artifact).map(path=>({label:path,detail:fs.stat(path).metadata.artifact.sourcePath,run:act(()=>ide.loadArtifact(path))})),{title:'Load image',label:'Built image pathname',placeholder:'Find a compiled image…',verb:'Load',help:'build'}));

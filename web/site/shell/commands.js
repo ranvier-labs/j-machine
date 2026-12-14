@@ -29,7 +29,7 @@ export class CommandRegistry {
     return [...this.commands.values()].filter(c => (!menu || c.menu === menu) && (allScopes || !c.scope || c.scope === scope)).map(c => {
       const state = this.state(c.id);
       return { id: c.id, label: state.label, group: c.group, help: c.help, enabled: state.enabled,
-        state: () => this.state(c.id), detail: [state.detail, this.keys(c).join(' / '), c.id, state.reason].filter(Boolean).join(' · '), run: () => this.run(c.id) };
+        state: () => this.state(c.id), detail: [state.detail, this.keys(c).join(' / '), c.id, state.reason].filter(Boolean).join(' — '), run: () => this.run(c.id) };
     });
   }
   keymap() { return JSON.stringify({ version: 1, bindings: Object.fromEntries([...this.commands.values()].map(c => [c.id, this.keys(c)])) }, null, 2); }

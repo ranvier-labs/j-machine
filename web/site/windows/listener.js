@@ -6,7 +6,7 @@ export function listenerWindow(ide) {
   const log = element('div', 'listener-log'); log.setAttribute('role', 'log'); log.ariaLabel = 'Listener output';
   const form = element('form', 'listener-prompt'), prompt = element('label', '', '~/ >'), input = element('input');
   input.id = 'listener-input'; prompt.htmlFor = input.id; input.ariaLabel = 'Listener command'; input.placeholder = 'help'; input.autocomplete = 'off'; input.spellcheck = false;
-  const mouseHelp = element('div', 'listener-mouse-help', 'Enter / click: visit · Shift+Enter / Shift-click: insert · Escape: prompt');
+  const mouseHelp = element('div', 'listener-mouse-help', 'Enter / click: visit | Shift+Enter / Shift-click: insert | Escape: prompt');
   form.append(prompt, input); root.append(log, mouseHelp, form); const history = []; let index = 0, draft = '';
   form.onsubmit = event => {
     event.preventDefault(); const command = input.value; if (!command.trim()) return;

@@ -94,7 +94,7 @@ export function build(data) {
   const artArrival = (u, dur) => {
     clear('#070707'); const C = CORNER, c0 = C.send - 10, c1 = C.tail + 14, x0 = 160, len = 1600, X = c => x0 + (c - c0) / (c1 - c0) * len;
     const now = c0 + ease(u / (dur * .72)) * (c1 - c0), lane0 = 560, lane1 = 700;
-    ctx.font = mono(14); ctx.textAlign = 'left'; ctx.fillStyle = '#8f8c84'; ctx.fillText('NODE 0', x0, lane0 - 16); ctx.fillText('NODE 511 · 21 HOPS AWAY', x0, lane1 - 16);
+    ctx.font = mono(14); ctx.textAlign = 'left'; ctx.fillStyle = '#8f8c84'; ctx.fillText('NODE 0', x0, lane0 - 16); ctx.fillText('NODE 511, 21 HOPS AWAY', x0, lane1 - 16);
     ctx.fillStyle = '#1c1c19'; ctx.fillRect(x0, lane0, len, 44); ctx.fillRect(x0, lane1, len, 44);
     const span = (lane, a, b, color) => { if (now <= a) return; ctx.fillStyle = color; ctx.fillRect(X(a), lane, X(Math.min(b, now)) - X(a), 44); };
     span(lane0, C.send, C.injected, '#5f5b52');                 // the runtime formats the message
@@ -104,7 +104,7 @@ export function build(data) {
     const marks = [[C.send, 'SEND STARTS', lane0, -1], [C.injected, 'FIRST WORD LEAVES', lane0, -1], [C.arrived, 'FIRST WORD ARRIVES', lane1, 1], [C.tail, 'LAST WORD ARRIVES', lane1, 1]];
     for (const [c, text, lane, side] of marks) { if (now < c) continue; const x = X(c); ctx.fillStyle = c === C.dispatched ? ACCENT : '#e8e4dc'; ctx.fillRect(x - 1, lane - 8, 2, 60);
       ctx.font = mono(13, 600); ctx.textAlign = 'left'; const ty = side < 0 ? lane - 40 : lane + (lane === lane1 + 50 ? 76 : 138); ctx.fillText(text, x + 6, ty); ctx.fillStyle = '#8f8c84'; ctx.font = mono(13); ctx.fillText(`CYCLE ${fmt(c)}`, x + 6, ty + 18); }
-    if (now >= C.dispatched) { ctx.fillStyle = '#000'; ctx.font = mono(14, 700); ctx.textAlign = 'left'; ctx.fillText(`HANDLER RUNS · CYCLE ${fmt(C.dispatched)}`, X(C.dispatched) + 10, lane1 + 78); }
+    if (now >= C.dispatched) { ctx.fillStyle = '#000'; ctx.font = mono(14, 700); ctx.textAlign = 'left'; ctx.fillText(`HANDLER RUNS AT CYCLE ${fmt(C.dispatched)}`, X(C.dispatched) + 10, lane1 + 78); }
     ctx.fillStyle = ACCENT; ctx.fillRect(X(Math.min(now, c1)), lane0 - 10, 2, lane1 - lane0 + 110);
   };
   // A 36-bit word, tag on the left (bits 35–32), data on the right.
@@ -115,7 +115,7 @@ export function build(data) {
       ctx.fillStyle = isTag ? (on ? ACCENT : ACCENT_DEEP) : on ? DATA : '#2a2a26'; ctx.fillRect(x, oy, cell - 6, 90);
       ctx.strokeStyle = isTag ? ACCENT + '88' : '#8f8c8488'; ctx.lineWidth = 1; ctx.strokeRect(x + .5, oy + .5, cell - 7, 89);
       ctx.fillStyle = on ? '#000' : '#8f8c84'; ctx.font = mono(20); ctx.textAlign = 'center'; ctx.fillText(on ? '1' : '0', x + (cell - 6) / 2, oy + 56); }
-    ctx.textAlign = 'left'; ctx.fillStyle = '#8f8c84'; ctx.font = mono(13); ctx.fillText('TAG · BITS 35–32', ox, oy - 18); ctx.fillText('DATA · BITS 31–0', ox + 4 * cell + 24, oy - 18);
+    ctx.textAlign = 'left'; ctx.fillStyle = '#8f8c84'; ctx.font = mono(13); ctx.fillText('TAG: BITS 35–32', ox, oy - 18); ctx.fillText('DATA: BITS 31–0', ox + 4 * cell + 24, oy - 18);
     ctx.fillStyle = ACCENT; ctx.font = mono(24, 600); ctx.fillText(tagName, ox, oy + 128);
     ctx.fillStyle = valueColor; ctx.fillText(valueText, ox + 4 * cell + 24, oy + 128);
   };
@@ -171,42 +171,42 @@ export function build(data) {
   const card = (u, roman, title) => el('big', 'top:380px;left:64px;font-size:64px;letter-spacing:.02em;font-weight:500', `ACT ${roman}`) + (u > .35 ? el('big orange', 'top:470px;left:64px;font-size:150px', title) : '');
 
   const FEATURES = [
-    { title: 'Workbench.', sub: 'EDITOR · FILES · BUILD GRAPH · LISTENER', still: 'workbench', focus: 'editor', zoom: 1.12, label: 'DEVELOPMENT LAYOUT' },
-    { title: 'Integrated debugger.', sub: 'BREAKPOINTS · STEPPING · REGISTERS · MEMORY OF ANY NODE', still: 'debugger', focus: 'debugger', zoom: 1.45, label: 'STOPPED AT LINE 6' },
-    { title: 'Packet inspector.', sub: 'INJECTION · ROUTE · DELIVERY · HANDLER · REPLY', still: 'packets', focus: 'packets', zoom: 1.3, label: 'FIRST PACKET SELECTED' },
-    { title: 'Network monitor.', sub: 'LINK TRAFFIC · BLOCKED INPUTS · WHY A NODE STALLS', still: 'contention', focus: 'geometry', zoom: 1.35, label: 'SIXTEEN NODES · PAUSED MID-RUN' },
-    { title: 'Graphical display.', sub: 'A FRAMEBUFFER PER NODE · WATCH A PIXEL', still: 'graphics', focus: 'display', zoom: 1.35, label: 'MANDELBROT · FOUR NODES' },
+    { title: 'Workbench.', sub: 'EDITOR, FILES, BUILD GRAPH, LISTENER', still: 'workbench', focus: 'editor', zoom: 1.12, label: 'DEVELOPMENT LAYOUT' },
+    { title: 'Integrated debugger.', sub: 'BREAKPOINTS, STEPPING, REGISTERS, MEMORY OF ANY NODE', still: 'debugger', focus: 'debugger', zoom: 1.45, label: 'STOPPED AT LINE 6' },
+    { title: 'Packet inspector.', sub: 'INJECTION, ROUTE, DELIVERY, HANDLER, REPLY', still: 'packets', focus: 'packets', zoom: 1.3, label: 'FIRST PACKET SELECTED' },
+    { title: 'Network monitor.', sub: 'LINK TRAFFIC, BLOCKED INPUTS, WHY A NODE STALLS', still: 'contention', focus: 'geometry', zoom: 1.35, label: 'SIXTEEN NODES, PAUSED MID-RUN' },
+    { title: 'Graphical display.', sub: 'A FRAMEBUFFER PER NODE, WATCH A PIXEL', still: 'graphics', focus: 'display', zoom: 1.35, label: 'MANDELBROT, FOUR NODES' },
   ];
   // ---- timeline: bars → looks ------------------------------------------------
-  const ACT1 = 'ACT I · THE COST', ACT2 = 'ACT II · HOW IT WORKS', ACT3 = 'ACT III · RUN IT';
+  const ACT1 = 'ACT I: THE COST', ACT2 = 'ACT II: HOW IT WORKS', ACT3 = 'ACT III: RUN IT';
   const looks = [
     { name: 'TITLE', bars: 3, art: artDark, hud: u => {
-      const tag = `<div class="tag" style="left:1180px;top:250px;transform:rotate(-2deg)"><h1>J-MACHINE</h1>MIT ARTIFICIAL INTELLIGENCE LABORATORY<table><tr><td>PROCESSOR</td><td>MDP · MESSAGE-DRIVEN PROCESSOR</td></tr><tr><td>WORD</td><td>36 BITS · 32 DATA + 4 TAG</td></tr><tr><td>ONE CHIP</td><td>PROCESSOR, ROUTER, 4K WORDS OF MEMORY</td></tr><tr><td>NODES</td><td>512 IN AN 8×8×8 MESH</td></tr><tr><td>CLOCK</td><td>12.5 MHZ</td></tr><tr><td>SOURCE</td><td>NOAKES, WALLACH & DALLY, ISCA 1993</td></tr></table></div>`;
+      const tag = `<div class="tag" style="left:1180px;top:250px;transform:rotate(-2deg)"><h1>J-MACHINE</h1>MIT ARTIFICIAL INTELLIGENCE LABORATORY<table><tr><td>PROCESSOR</td><td>MDP — MESSAGE-DRIVEN PROCESSOR</td></tr><tr><td>WORD</td><td>36 BITS (32 DATA + 4 TAG)</td></tr><tr><td>ONE CHIP</td><td>PROCESSOR, ROUTER, 4K WORDS OF MEMORY</td></tr><tr><td>NODES</td><td>512 IN AN 8×8×8 MESH</td></tr><tr><td>CLOCK</td><td>12.5 MHZ</td></tr><tr><td>SOURCE</td><td>NOAKES, WALLACH & DALLY, ISCA 1993</td></tr></table></div>`;
       return big(u, .3, 'J-MACHINE.', '', 'top:230px') + big(u, 1.2, 'A computer built so that<br>sending a message<br>costs almost nothing.', 'orange', 'top:360px;font-size:76px') + (u > 2 ? tag : '')
         + caption(u, [{ at: .3, text: 'The J-Machine was built at MIT between 1988 and 1993.' }, { at: 2.4, text: 'It was designed for programs made of many small threads that message each other constantly.' }]); } },
     { name: 'ACT I', bars: 1, act: ACT1, art: artDark, hud: u => card(u, 'I', 'The cost.') },
     { name: 'COST', bars: 5, act: ACT1, art: artCost, hud: u => big(u, .2, 'One message cost thousands of cycles.', '', 'top:136px;font-size:72px;max-width:1800px') + big(u, COST_REVEAL, 'The J-Machine cut it to 11.', 'orange', 'top:226px;font-size:72px;max-width:1800px')
-      + label(100, 372, 'ONE-WAY MESSAGE OVERHEAD · PROCESSOR CYCLES TO SEND AND RECEIVE') + label(1340, 372, 'NOAKES, WALLACH & DALLY · ISCA 1993 · TABLE 1', true)
+      + label(100, 372, 'ONE-WAY MESSAGE OVERHEAD — PROCESSOR CYCLES TO SEND AND RECEIVE') + label(1340, 372, 'NOAKES, WALLACH & DALLY, ISCA 1993, TABLE 1', true)
       + caption(u, [{ at: .3, text: 'In 1993, sending one message cost thousands of processor cycles with the vendors\' libraries.' }, { at: 2.9, text: 'Tuned software brought it to a few hundred.' }, { at: COST_REVEAL + .2, text: 'The J-Machine cut it to 11 by doing in hardware what the others did in software.' }]) },
     { name: 'ACT II', bars: 1, act: ACT2, art: artDark, hud: u => card(u, 'II', 'How it works.') },
-    { name: 'THE MESH', bars: 3, act: ACT2, art: artMesh, hud: (u, t, dur) => { const s = sampleAt(meshName, clamp(u / dur)); return bracket(620, 150, 1100, 800) + label(632, 162, 'MESH_RAINBOW.C · 512 NODES') + label(1560, 960, '8 × 8 × 8', true) + label(1470, 190, 'ROUTING · X, THEN Y, THEN Z')
-      + two(u, .3, '512 nodes.', 1.6, 'One chip each:<br>processor, router,<br>memory.', 'orange', '', 330) + clock(96, 740, s?.cycle ?? 0, 'CYCLE · RINGS MARK ROUTERS CARRYING A MESSAGE')
+    { name: 'THE MESH', bars: 3, act: ACT2, art: artMesh, hud: (u, t, dur) => { const s = sampleAt(meshName, clamp(u / dur)); return bracket(620, 150, 1100, 800) + label(632, 162, 'MESH_RAINBOW.C — 512 NODES') + label(1560, 960, '8 × 8 × 8', true) + label(1470, 190, 'ROUTING: X, THEN Y, THEN Z')
+      + two(u, .3, '512 nodes.', 1.6, 'One chip each:<br>processor, router,<br>memory.', 'orange', '', 330) + clock(96, 740, s?.cycle ?? 0, 'CYCLE — RINGS MARK ROUTERS CARRYING A MESSAGE')
       + caption(u, [{ at: .3, text: 'Node 0 calls the four far corners of an 8×8×8 cube.' }, { at: 2.6, text: 'Each message goes along x, then y, then z, one cycle per hop.' }]); } },
     { name: 'ARRIVAL', bars: 4, act: ACT2, art: artArrival, hud: (u, t, dur) => big(u, .3, 'The handler starts', '', 'top:150px;font-size:96px') + big(u, 2.2, 'before the message has finished arriving.', 'orange', 'top:250px;font-size:72px;max-width:1800px')
-      + label(160, 890, 'MEASURED ON THE RTL · MESH_RAINBOW.C · PACKET 4 · NODE 0 → 511 · 9 WORDS', true)
+      + label(160, 890, 'MEASURED ON THE RTL: MESH_RAINBOW.C, PACKET 4, NODE 0 → 511, 9 WORDS', true)
       + caption(u, [{ at: .3, text: `The first word crosses ${CORNER.hops} hops in ${CORNER.arrived - CORNER.injected} cycles.` }, { at: 3.2, text: `The hardware queues it and starts the handler ${CORNER.dispatched - CORNER.arrived} cycles later, while the rest is still arriving. Nobody polls.` }]) },
     { name: 'TAGS', bars: 4, act: ACT2, art: artTags, hud: u => { const w = TAGGED[tagIndex(u)]; return two(u, .3, 'Every word carries a tag.', 1.5, 'Four bits say what<br>the other 32 are.', '', 'orange', 330)
-      + label(96, 860, `REMOTE_CALL.C · REAL WORDS FROM THE COMPILED IMAGE · ADDRESS 0x${w.addr.toString(16)}`, true)
+      + label(96, 860, `REMOTE_CALL.C — REAL WORDS FROM THE COMPILED IMAGE, ADDRESS 0x${w.addr.toString(16)}`, true)
       + el('caption', '', ['A number,', 'a flag,', 'an address,', 'a code pointer,', 'a message header,', 'machine code.'].slice(0, tagIndex(u) + 1).join(' ') + (tagIndex(u) === TAGGED.length - 1 ? '<br>And a future: a result that has not been computed yet.' : '')); } },
     { name: 'FUTURE', bars: 4, act: ACT2, art: artFuture, hud: u => two(u, .3, 'Futures.', FUTURE_REPLY - 1.6, 'Read one too early<br>and the thread sleeps.', '', 'orange', 330)
-      + label(96, 860, `REMOTE_CALL.C · RESOLVED AT CYCLE ${fmt(FUTURE.resolved)}`, true) + (u >= FUTURE_REPLY ? label(1100, 860, 'REPLY WRITES INT 142 · THREAD WAKES') : label(1100, 860, 'READING FAULTS · THREAD SUSPENDED'))
+      + label(96, 860, `REMOTE_CALL.C — RESOLVED AT CYCLE ${fmt(FUTURE.resolved)}`, true) + (u >= FUTURE_REPLY ? label(1100, 860, 'REPLY WRITES INT 142 — THREAD WAKES') : label(1100, 860, 'READING FAULTS — THREAD SUSPENDED'))
       + caption(u, [{ at: .3, text: 'remote_add(20, 22)@1 returns at once with a word tagged FUT.' }, { at: 2.6, text: 'Reading it before the reply faults and suspends the thread. The reply writes INT 142 and wakes it.' }]) },
     { name: 'LIFE', bars: 3, act: ACT2, art: artLife, hud: (u, t, dur) => { const b = boardAt('life16', u / dur); const gen = b.length ? Math.max(...b.map(f => f.frame)) : 0; const alive = b.reduce((a, f) => { const px = pixels(f); let n = 0; for (let i = 0; i < 16; i++) if (px[i * 4] > 100) n++; return a + n; }, 0);
-      return bracket(720, 160, 760, 760) + label(1500, 900, '16 × 16 · TORUS') + label(720, 118, `GENERATION ${pad(gen)} / 16`, true) + dot(1470, 200) + two(u, .3, 'Game of Life.', 1.8, '16 nodes,<br>one tile each.', '', 'orange')
-      + clock(96, 720, alive, 'CELLS ALIVE · ONE TILE PER NODE') + caption(u, [{ at: .3, text: 'Each node owns a 4×4 tile. Node 15 collects the edges and sends every tile its border.' }, { at: 2.8, text: 'After 16 generations 14 cells are alive, the same as a simulation on the host.' }]); } },
+      return bracket(720, 160, 760, 760) + label(1500, 900, '16 × 16 TORUS') + label(720, 118, `GENERATION ${pad(gen)} / 16`, true) + dot(1470, 200) + two(u, .3, 'Game of Life.', 1.8, '16 nodes,<br>one tile each.', '', 'orange')
+      + clock(96, 720, alive, 'CELLS ALIVE — ONE TILE PER NODE') + caption(u, [{ at: .3, text: 'Each node owns a 4×4 tile. Node 15 collects the edges and sends every tile its border.' }, { at: 2.8, text: 'After 16 generations 14 cells are alive, the same as a simulation on the host.' }]); } },
     { name: 'HEAT', bars: 3, act: ACT2, art: artHeat, hud: (u, t, dur) => { const b = boardAt('heat16', u / dur); const sweep = b.length ? Math.max(...b.map(f => f.frame)) : 0; const s = sampleAt('heat16', clamp(u / dur));
       return bracket(720, 160, 760, 760) + label(1500, 900, '8-BIT TEMPERATURE') + label(720, 118, `SWEEP ${pad(sweep)} / 24`, true) + dot(760, 210) + two(u, .3, 'Heat equation.', 1.8, 'Jacobi relaxation,<br>24 sweeps.', '', 'orange')
-      + clock(96, 720, s?.cycle ?? 0, 'CYCLE · JACOBI RELAXATION') + caption(u, [{ at: .3, text: 'Two spots held hot, two corners held cold. Each sweep sets every cell to the mean of its neighbours.' }, { at: 2.8, text: 'The last sweep changes the plate by 196 in total, the same as a model on the host.' }]); } },
+      + clock(96, 720, s?.cycle ?? 0, 'CYCLE — JACOBI RELAXATION') + caption(u, [{ at: .3, text: 'Two spots held hot, two corners held cold. Each sweep sets every cell to the mean of its neighbours.' }, { at: 2.8, text: 'The last sweep changes the plate by 196 in total, the same as a model on the host.' }]); } },
     { name: 'ACT III', bars: 1, act: ACT3, art: artDark, hud: u => card(u, 'III', 'Run it.') },
     { name: 'THE WORKBENCH', bars: 6, act: ACT3, art: (u, dur) => { const each = dur / FEATURES.length, i = Math.min(FEATURES.length - 1, Math.floor(u / each)), f = FEATURES[i]; artStill(f.still, u - i * each, each, f.focus, f.zoom); },
       hud: (u, t, dur) => { const each = dur / FEATURES.length, i = Math.min(FEATURES.length - 1, Math.floor(u / each)), f = FEATURES[i];
@@ -217,10 +217,10 @@ export function build(data) {
       for (const line of lines) { if (acc >= chars) break; const part = line.slice(0, chars - acc); acc += line.length + 1; html += esc(part).replace(/(\w+\([^)]*\))@(\w+(?:\([^)]*\))?)/g, '<b>$1</b><em>@$2</em>') + '\n'; }
       return big(u, .3, 'Message-Driven C.', '', 'top:190px;font-size:104px') + big(u, 1.4, 'f()@node', 'mono orange', 'top:330px;font-size:120px')
         + big(u, 2.2, 'C plus one operator.<br>Compiled in the tab by a compiler<br>written in Lean 4, running as WebAssembly.', '', 'top:520px;font-size:44px;line-height:1.15;font-weight:500;letter-spacing:-.01em;max-width:1000px')
-        + el('code', 'left:1040px;top:190px;font-size:21px;line-height:1.45', html) + bracket(1010, 170, 860, 700) + label(1022, 150, 'LIFE16.C · SIXTEEN NODES') + label(1560, 880, 'COMPILER · LEAN 4 → WASM', true) + dot(1850, 200)
+        + el('code', 'left:1040px;top:190px;font-size:21px;line-height:1.45', html) + bracket(1010, 170, 860, 700) + label(1022, 150, 'LIFE16.C — SIXTEEN NODES') + label(1560, 880, 'COMPILER: LEAN 4 → WASM', true) + dot(1850, 200)
         + caption(u, [{ at: .3, text: 'Message-Driven C is C plus one operator: a call suffixed with @node runs on that node.' }, { at: 2.8, text: 'The compiler is written in Lean 4 and runs in the tab as WebAssembly. No toolchain to install.' }]); } },
     { name: 'END', bars: 4, light: true, art: u => artLight(u), hud: u => big(u, .2, 'j-machine.pages.dev', 'orange', 'top:300px;font-size:132px;letter-spacing:-.03em;max-width:1800px')
-      + big(u, 1.2, 'Open source · Apache 2.0<br>github.com/ranvier-labs/j-machine', '', 'top:520px;font-size:48px;font-weight:500;letter-spacing:-.01em;max-width:1800px') + (u > 1.8 ? label(96, 700, 'RANVIER LABS') : '')
+      + big(u, 1.2, 'Open source, Apache 2.0<br>github.com/ranvier-labs/j-machine', '', 'top:520px;font-size:48px;font-weight:500;letter-spacing:-.01em;max-width:1800px') + (u > 1.8 ? label(96, 700, 'RANVIER LABS') : '')
       + caption(u, [{ at: .3, text: 'Start at j-machine.pages.dev.' }, { at: 2.6, text: '1993 figures: Noakes, Wallach and Dally, ISCA 1993. All other numbers were measured on the simulator.' }]) },
   ];
   let start = 0; for (const look of looks) { look.start = start; look.dur = look.bars * BAR; start += look.dur; }

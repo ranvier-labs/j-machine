@@ -33,7 +33,7 @@ const shoot = async (name, preset, note) => {
   for (const handle of await page.locator('[data-window]').all()) { const id = await handle.getAttribute('data-window'); const box = await handle.boundingBox(); if (box && box.width > 40) windows[id] = { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) }; }
   await page.screenshot({ path: `${dir}/${name}.png` });
   stills[name] = { file: `${name}.png`, layout: preset, note, windows, status: await page.locator('#status-text').textContent() };
-  console.log(`wrote ${dir}/${name}.png · ${Object.keys(windows).join(', ')}`);
+  console.log(`wrote ${dir}/${name}.png (${Object.keys(windows).join(', ')})`);
 };
 
 await page.goto(url + '/'); await page.evaluate(() => localStorage.clear()); await page.goto(url + '/');

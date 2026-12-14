@@ -55,10 +55,10 @@ for Act III at bar 31, and an outro from bar 41.
 | Bars | Act | Look | Claim and its source |
 |---|---|---|---|
 | 0–3 | | Title | built at MIT, 1988–1993, for many small communicating threads; spec card from Noakes, Wallach & Dally, ISCA 1993 |
-| 3–9 | I · The cost | Cost | one-way message overhead in cycles: nCUBE/2 3,200, Intel Delta 2,880, CM-5 2,838 (vendor libraries), 460 and 109 with Active Messages, J-Machine 11 (ISCA 1993, Table 1) |
-| 9–25 | II · How it works | Mesh, Arrival, Tags, Future | measured on the RTL: 21 hops in 28 cycles; handler dispatched 18 cycles after the first word arrives and before the last word (mesh_rainbow.c, packet 4); seven real tagged words from remote_call.c's image (INT, BOOL, ADDR, IP, MSG, INST, FUT); the future resolved to INT 142 at cycle 5,222 |
+| 3–9 | I: The cost | Cost | one-way message overhead in cycles: nCUBE/2 3,200, Intel Delta 2,880, CM-5 2,838 (vendor libraries), 460 and 109 with Active Messages, J-Machine 11 (ISCA 1993, Table 1) |
+| 9–25 | II: How it works | Mesh, Arrival, Tags, Future | measured on the RTL: 21 hops in 28 cycles; handler dispatched 18 cycles after the first word arrives and before the last word (mesh_rainbow.c, packet 4); seven real tagged words from remote_call.c's image (INT, BOOL, ADDR, IP, MSG, INST, FUT); the future resolved to INT 142 at cycle 5,222 |
 | 25–31 | II | Life, Heat | 14 live cells after 16 generations and a last-sweep change of 196, both matching host models |
-| 31–41 | III · Run it | Workbench, The call | the RTL compiled by Verilator runs in the tab; one slide names the tools; Message-Driven C and its Lean 4 compiler in WebAssembly |
+| 31–41 | III: Run it | Workbench, The call | the RTL compiled by Verilator runs in the tab; one slide names the tools; Message-Driven C and its Lean 4 compiler in WebAssembly |
 | 41–45 | | End | j-machine.pages.dev, the repository, and the sources of the numbers |
 
 Every number on screen is either quoted from the 1993 paper, with the

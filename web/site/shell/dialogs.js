@@ -40,7 +40,7 @@ export class CommandPalette {
     this.dialog.setAttribute('aria-label', title); this.dialog.querySelector('b').textContent = title;
     this.dialog.querySelector('label > span').textContent = shortcut;
     this.input.ariaLabel = label; this.input.placeholder = placeholder; this.list.ariaLabel = title;
-    this.dialog.querySelector('p').textContent = `↑ ↓ Select · Return ${verb} · Escape Cancel · F1 Help`;
+    this.dialog.querySelector('p').textContent = `↑ ↓ Select | Return ${verb} | Escape Cancel | F1 Help`;
     this.render(); if (!this.dialog.open) this.dialog.showModal(); this.input.focus();
   }
   execute(index = this.selected) {
@@ -54,7 +54,7 @@ export class CommandPalette {
     const words = this.input.value.toLowerCase().trim().split(/\s+/);
     const entries = this.entries.map(entry => {
       const state = entry.state?.();
-      return state ? { ...entry, label: state.label, enabled: state.enabled, detail: [state.detail, state.keys?.join(' / '), entry.id, state.reason].filter(Boolean).join(' · ') } : entry;
+      return state ? { ...entry, label: state.label, enabled: state.enabled, detail: [state.detail, state.keys?.join(' / '), entry.id, state.reason].filter(Boolean).join(' — ') } : entry;
     });
     const groups = new Map();
     for (const entry of entries.filter(entry => words.every(word => `${entry.label} ${entry.detail ?? ''} ${entry.group ?? ''}`.toLowerCase().includes(word)))) {
@@ -66,7 +66,7 @@ export class CommandPalette {
       const state = entry.state?.(), button = document.createElement('button'); button.type = 'button'; button.setAttribute('role', 'option'); button.id = `palette-option-${index}`; button.tabIndex = -1;
       button.setAttribute('aria-disabled', String((state?.enabled ?? entry.enabled) === false));
       const label = document.createElement('span'), detail = document.createElement('small'); label.textContent = entry.label; detail.textContent = entry.detail ?? '';
-      if (state?.reason && !detail.textContent.includes(state.reason)) detail.textContent += ` · ${state.reason}`;
+      if (state?.reason && !detail.textContent.includes(state.reason)) detail.textContent += ` — ${state.reason}`;
       button.append(label, detail); button.onmousedown = event => event.preventDefault();
       button.onclick = () => { this.selected = index; this.execute(index); };
       if (entry.group && entry.group !== previousGroup) { previousGroup = entry.group; const heading = document.createElement('div'); heading.className = 'palette-group'; heading.setAttribute('role', 'presentation'); heading.textContent = entry.group; return [heading, button]; }

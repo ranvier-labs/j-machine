@@ -39,7 +39,7 @@ export function editorWindow(ide) {
     useGraph.hidden = !/\.jm$/.test(ide.activePath ?? '');
     useGraph.textContent = ide.activePath === ide.buildFile ? 'Active graph' : 'Use graph';
     syncCommandButton(useGraph,ide,'use-buffer-build');
-    state.textContent = !active ? '' : active.readOnly ? 'READ ONLY · Save as to edit' : active.generated ? 'GENERATED' : ide.dirty(ide.activePath) ? 'MODIFIED · draft retained' : `SAVED · v${active.revision}`;
+    state.textContent = !active ? '' : active.readOnly ? 'READ ONLY (Save as to edit)' : active.generated ? 'GENERATED' : ide.dirty(ide.activePath) ? 'MODIFIED (draft retained)' : `SAVED, v${active.revision}`;
     state.classList.toggle('modified', !!active && ide.dirty(ide.activePath));
     language.textContent = /\.[ch]$/.test(ide.activePath ?? '') ? 'Message-Driven C' : /\.jm$/.test(ide.activePath ?? '') ? 'JMC Build' : 'Text';
     const count = [...ide.diagnostics.values()].reduce((n, items) => n + items.length, 0);

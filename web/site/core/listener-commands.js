@@ -2,19 +2,19 @@ import { normalizePath } from './filesystem.js';
 import { parseCommand } from './commands.js';
 import { breakpointSpec } from '../network/commands.js';
 
-export const LISTENER_HELP = `FILES    ls [path] · cd path · pwd · edit path · new path · mkdir path
-         save · cp from to · mv from to · trash path · restore [id] · cat path
-MACHINE  compile [path] · run · continue · pause · restart
-         step [source|instruction|cycle] · reset · nodes 2|4|16|512 · inspect node
-NETWORK  packets [filter] · packet id · break-network inject|deliver|link|handler|stall
+export const LISTENER_HELP = `FILES    ls [path], cd path, pwd, edit path, new path, mkdir path
+         save, cp from to, mv from to, trash path, restore [id], cat path
+MACHINE  compile [path], run, continue, pause, restart
+         step [source|instruction|cycle], reset, nodes 2|4|16|512, inspect node
+NETWORK  packets [filter], packet id, break-network inject|deliver|link|handler|stall
          Conditions: node=0 src=0 dst=1 port=2 priority=0 handler=0x1000 cycles=20
-         delete-network-breakpoint id · trace-cycle n · trace-live
-         save-trace [path] · open-trace path
-KEYBOARD commands · command id · keymap-reload · M-x searches all actions
+         delete-network-breakpoint id, trace-cycle n, trace-live
+         save-trace [path], open-trace path
+KEYBOARD commands, command id, keymap-reload (M-x searches all actions)
 DESKTOP  window files|editor|machine|geometry|debugger|listener|packets|waiting|history|display|build|tutorial
          tile development|editing|debugging|building|network|graphics|documentation
-MANUAL   help [topic] · doc [topic or search words] · tutorial · window documentation · clear
-BUILD    use-build path · build [target] · load output.image
+MANUAL   help [topic], doc [topic or search words], tutorial, window documentation, clear
+BUILD    use-build path, build [target], load output.image
 
 Pathnames are relative to the listener's current directory. Quote spaces.
 Files and drafts live in this browser. Use Export for a separate copy.
@@ -77,7 +77,7 @@ export async function runListenerCommand(ide, text) {
       case 'tutorial': await ide.services.command('tutorial'); break;
       case 'help':
         if (args.length) ide.services.openDocumentation?.(args.join(' '));
-        else result = [LISTENER_HELP, '\n\nRead: ', { type: 'documentation', topic: 'welcome', text: 'Manual' }, ' · ', { type: 'documentation', topic: 'build', text: 'Project builds' }, ' · ', { type: 'documentation', topic: 'keyboard', text: 'Keyboard' }];
+        else result = [LISTENER_HELP, '\n\nRead: ', { type: 'documentation', topic: 'welcome', text: 'Manual' }, ', ', { type: 'documentation', topic: 'build', text: 'Project builds' }, ', ', { type: 'documentation', topic: 'keyboard', text: 'Keyboard' }];
         break;
       case 'doc': ide.services.openDocumentation?.(args.join(' ') || 'welcome'); break;
       case 'pwd': result = ide.cwd; break;
